@@ -97,9 +97,6 @@ struct ReferenceTrajectoryBuilderResult {
 
   /// Whether the reference trajectory building is finished
   bool finished = false;
-
-  /// Signed path limit of the loop protection
-  double pathLimit = std::numeric_limits<double>::max();
 };
 
 /// Reference trajectory implementation.
@@ -172,7 +169,10 @@ class ReferenceTrajectoryBuilder {
     /// Logger helper
     const Logger& logger() const { return *actorLogger; }
 
-    /// Actor operation
+    /// @brief Finish the trajectory where the propagation ended
+    ///
+    /// Binds the parameters to the target surface if the propagation ended
+    /// there.
     ///
     /// @tparam propagator_state_t is the type of Propagator state
     /// @tparam stepper_t Type of the stepper
@@ -182,80 +182,32 @@ class ReferenceTrajectoryBuilder {
     /// @param stepper The stepper in use
     /// @param navigator The navigator in use
     /// @param result is the mutable result state object
+    /// @return Failure of the transport to the target surface
     template <typename propagator_state_t, typename stepper_t,
               typename navigator_t>
-    Result<void> act(propagator_state_t& state, const stepper_t& stepper,
-                     const navigator_t& navigator, State& result,
-                     const Logger& /*logger*/) const {
-      assert(result.trajectory && "No MultiTrajectory set");
+    Result<void> finish(propagator_state_t& state, const stepper_t& stepper,
+                        const navigator_t& navigator, State& result) const {
+      if (detail::surfaceReached(state, navigator, targetSurface, logger())) {
+        ACTS_VERBOSE("Setting parameters at target surface");
 
-      if (result.finished) {
-        return Result<void>::success();
-      }
-
-      ACTS_VERBOSE("ReferenceTrajectory step at pos: "
-                   << stepper.position(state.stepping).transpose()
-                   << " dir: " << stepper.direction(state.stepping).transpose()
-                   << " momentum: "
-                   << stepper.absoluteMomentum(state.stepping));
-
-      if (result.pathLimit == std::numeric_limits<double>::max()) {
-        detail::setupLoopProtection(state, stepper, result.pathLimit, true,
-                                    logger());
-      }
-
-      if (const Surface* surface = navigator.currentSurface(state.navigation);
-          surface != nullptr) {
-        ACTS_VERBOSE("Handle Surface " << surface->geometryId() << " "
-                                       << state.options.direction);
-        auto res = handleSurface(*surface, state, stepper, navigator, result);
+        auto transportRes =
+            stepper.transportToBound(state.stepping, *targetSurface);
+        if (!transportRes.ok()) {
+          ACTS_DEBUG("Error while transporting to the target surface: "
+                     << transportRes.error() << " "
+                     << transportRes.error().message());
+          return transportRes.error();
+        }
+        auto res = stepper.boundParameters(state.stepping, *targetSurface);
         if (!res.ok()) {
-          ACTS_DEBUG("Error in " << state.options.direction
-                                 << " filter: " << res.error());
+          ACTS_DEBUG("Error while binding to the target surface: "
+                     << res.error() << " " << res.error().message());
           return res.error();
         }
+        result.referenceParameters = std::move(*res);
       }
 
-      const bool isEndOfWorldReached =
-          detail::endOfWorldReached(state, navigator);
-      const bool isVolumeConstraintReached =
-          detail::volumeConstraintReached(state, navigator, logger());
-      const bool isPathLimitReached =
-          detail::pathLimitReached(state, stepper, result.pathLimit, logger());
-      const bool isTargetReached =
-          detail::surfaceReached(state, navigator, targetSurface, logger());
-      if (isEndOfWorldReached || isVolumeConstraintReached ||
-          isPathLimitReached || isTargetReached) {
-        ACTS_VERBOSE(
-            "Finalizing reference trajectory: "
-            << (isEndOfWorldReached ? "end of world reached; " : "")
-            << (isVolumeConstraintReached ? "volume constraint reached; " : "")
-            << (isPathLimitReached ? "path limit reached; " : "")
-            << (isTargetReached ? "target surface reached; " : ""));
-
-        if (isTargetReached) {
-          ACTS_VERBOSE("Setting parameters at target surface");
-
-          auto transportRes =
-              stepper.transportToBound(state.stepping, *targetSurface);
-          if (!transportRes.ok()) {
-            ACTS_DEBUG("Error while transporting to the target surface: "
-                       << transportRes.error() << " "
-                       << transportRes.error().message());
-            return transportRes.error();
-          }
-          auto res = stepper.boundParameters(state.stepping, *targetSurface);
-          if (!res.ok()) {
-            ACTS_DEBUG("Error while binding to the target surface: "
-                       << res.error() << " " << res.error().message());
-            return res.error();
-          }
-          result.referenceParameters = std::move(*res);
-        }
-
-        result.finished = true;
-      }
-
+      result.finished = true;
       return Result<void>::success();
     }
 
@@ -572,6 +524,8 @@ class ReferenceTrajectoryBuilder {
     PropagatorOptions propagatorOptions(actorOptions.geoContext,
                                         actorOptions.magFieldContext);
     propagatorOptions.setPlainOptions(actorOptions.propagatorPlainOptions);
+    // The trajectory ends at the end of the world, whatever the options say
+    propagatorOptions.stopAtEndOfWorld = true;
 
     if constexpr (!isDirectNavigator) {
       if (sSequence != nullptr) {
@@ -615,30 +569,36 @@ class ReferenceTrajectoryBuilder {
     ResultType actorResult;
     actorResult.trajectory = &trackContainer.trackStateContainer();
 
-    // Record the reference states on the start surface, after every step, and
-    // once more if the propagation stops before the trajectory is finished
-    auto recordStep = [&]() {
-      return actor.act(propagation.state(), propagation.stepper(),
-                       propagation.navigator(), actorResult, logger());
-    };
-    if (auto res = recordStep(); !res.ok()) {
-      ACTS_DEBUG("Propagation failed: " << res.error());
-      return res.error();
-    }
-    while (!actorResult.finished) {
-      auto event = propagation.step();
+    // Record the reference states on the start surface and on every surface
+    // after it until the propagation stops
+    const Surface* surface = propagation.currentSurface();
+    while (true) {
+      if (surface != nullptr) {
+        ACTS_VERBOSE("Handle Surface " << surface->geometryId() << " "
+                                       << propagatorOptions.direction);
+        auto res = actor.handleSurface(*surface, propagation.state(),
+                                       propagation.stepper(),
+                                       propagation.navigator(), actorResult);
+        if (!res.ok()) {
+          ACTS_DEBUG("Error in " << propagatorOptions.direction
+                                 << " filter: " << res.error());
+          return res.error();
+        }
+      }
+      auto event = propagation.advance();
       if (!event.ok()) {
         ACTS_DEBUG("Propagation failed: " << event.error());
         return event.error();
       }
-      auto res = recordStep();
-      if (!res.ok()) {
-        ACTS_DEBUG("Propagation failed: " << res.error());
-        return res.error();
-      }
       if (event->stopped()) {
         break;
       }
+      surface = event->surface;
+    }
+    if (auto res = actor.finish(propagation.state(), propagation.stepper(),
+                                propagation.navigator(), actorResult);
+        !res.ok()) {
+      return res.error();
     }
 
     auto track = trackContainer.makeTrack();
