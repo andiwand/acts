@@ -16,9 +16,8 @@
 #include "Acts/EventData/detail/CorrectedTransformationFreeToBound.hpp"
 #include "Acts/Geometry/GeometryContext.hpp"
 #include "Acts/MagneticField/MagneticFieldContext.hpp"
-#include "Acts/Propagator/ActorList.hpp"
-#include "Acts/Propagator/DefaultActor.hpp"
 #include "Acts/Propagator/DirectNavigator.hpp"
+#include "Acts/Propagator/Propagation.hpp"
 #include "Acts/Propagator/PropagatorOptions.hpp"
 #include "Acts/Propagator/detail/AbortConditions.hpp"
 #include "Acts/Propagator/detail/LoopProtection.hpp"
@@ -34,6 +33,7 @@
 #include <limits>
 #include <memory>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace Acts {
@@ -422,14 +422,6 @@ class KalmanFitter {
       return Result<void>::success();
     }
 
-    template <typename propagator_state_t, typename stepper_t,
-              typename navigator_t>
-    bool checkAbort(propagator_state_t& /*state*/, const stepper_t& /*stepper*/,
-                    const navigator_t& /*navigator*/, const State& result,
-                    const Logger& /*logger*/) const {
-      return result.finished;
-    }
-
     /// @brief Kalman actor operation: update
     ///
     /// @tparam propagator_state_t is the type of Propagator state
@@ -745,9 +737,7 @@ class KalmanFitter {
                                const std::vector<const Surface*>* sSequence,
                                const Surface* targetSurface,
                                bool reverseDirection) const {
-    using KalmanActor = Actor;
-    using Actors = ActorList<DefaultActor, KalmanActor>;
-    using PropagatorOptions = typename propagator_t::template Options<Actors>;
+    using PropagatorOptions = typename propagator_t::template Options<>;
 
     const std::size_t nMeasurements = std::distance(it, end);
 
@@ -785,8 +775,8 @@ class KalmanFitter {
       propagatorOptions.navigation.surfaceSequence = *sSequence;
     }
 
-    // Catch the actor and set the measurements
-    auto& kalmanActor = propagatorOptions.actor.template get<KalmanActor>();
+    // Set up the filter step with the measurements
+    Actor kalmanActor;
     kalmanActor.inputMeasurements = std::move(inputMeasurements);
     kalmanActor.targetSurface = targetSurface;
     kalmanActor.multipleScattering = kfOptions.multipleScattering;
@@ -796,36 +786,52 @@ class KalmanFitter {
     kalmanActor.extensions = kfOptions.extensions;
     kalmanActor.actorLogger = m_actorLogger.get();
 
-    return propagatorOptions;
+    return std::pair{std::move(propagatorOptions), std::move(kalmanActor)};
   }
 
   template <typename propagator_options_t,
             TrackContainerFrontend track_container_t>
   auto filter_impl(const BoundTrackParameters& sParameters,
-                   const propagator_options_t& propagatorOptions,
+                   const std::pair<propagator_options_t, Actor>& setup,
                    const Surface* targetSurface,
                    track_container_t& trackContainer) const
       -> Result<typename track_container_t::TrackProxy> {
-    auto propagatorState = m_propagator.makeState(propagatorOptions);
+    const auto& [propagatorOptions, kalmanActor] = setup;
 
-    auto propagatorInitResult =
-        m_propagator.initialize(propagatorState, sParameters, targetSurface);
-    if (!propagatorInitResult.ok()) {
-      ACTS_DEBUG("Propagation initialization failed: "
-                 << propagatorInitResult.error());
-      return propagatorInitResult.error();
+    Propagation propagation(m_propagator, propagatorOptions);
+    if (auto init = propagation.initialize(sParameters, targetSurface);
+        !init.ok()) {
+      ACTS_DEBUG("Propagation initialization failed: " << init.error());
+      return init.error();
     }
 
-    auto& kalmanResult =
-        propagatorState.actor.template get<KalmanFitterResult<traj_t>>();
+    KalmanFitterResult<traj_t> kalmanResult;
     kalmanResult.fittedStates = &trackContainer.trackStateContainer();
 
-    // Run the fitter
-    auto result = m_propagator.propagate(propagatorState);
-
-    if (!result.ok()) {
-      ACTS_DEBUG("Propagation failed: " << result.error());
-      return result.error();
+    // Run the filter on the start surface, after every step, and once more
+    // if the propagation stops before the filter is finished
+    auto filterStep = [&]() {
+      return kalmanActor.act(propagation.state(), propagation.stepper(),
+                             propagation.navigator(), kalmanResult, logger());
+    };
+    if (auto res = filterStep(); !res.ok()) {
+      ACTS_DEBUG("Propagation failed: " << res.error());
+      return res.error();
+    }
+    while (!kalmanResult.finished) {
+      auto event = propagation.step();
+      if (!event.ok()) {
+        ACTS_DEBUG("Propagation failed: " << event.error());
+        return event.error();
+      }
+      auto res = filterStep();
+      if (!res.ok()) {
+        ACTS_DEBUG("Propagation failed: " << res.error());
+        return res.error();
+      }
+      if (event->stopped()) {
+        break;
+      }
     }
 
     /// It could happen that the fit ends in zero measurement states.
@@ -876,11 +882,11 @@ class KalmanFitter {
     using TrackProxy = typename track_container_t::TrackProxy;
     using TrackStateProxy = typename track_container_t::TrackStateProxy;
 
-    auto forwardPropagatorOptions =
+    auto forwardSetup =
         make_propagator_options(it, end, kfOptions, sSequence, nullptr, false);
 
-    auto forwardFilterResult = filter_impl(
-        sParameters, forwardPropagatorOptions, nullptr, trackContainer);
+    auto forwardFilterResult =
+        filter_impl(sParameters, forwardSetup, nullptr, trackContainer);
 
     if (!forwardFilterResult.ok()) {
       ACTS_DEBUG("KalmanFilter failed: "
@@ -914,10 +920,10 @@ class KalmanFitter {
           typename traj_t::ConstTrackStateProxy(lastMeasurementState));
       reverseStartParameters.covariance().value() *=
           kfOptions.reverseFilteringCovarianceScaling;
-      auto reversePropagatorOptions = make_propagator_options(
+      auto reverseSetup = make_propagator_options(
           it, end, kfOptions, sSequence, kfOptions.referenceSurface, true);
       auto reverseFilterResult =
-          filter_impl(reverseStartParameters, reversePropagatorOptions,
+          filter_impl(reverseStartParameters, reverseSetup,
                       kfOptions.referenceSurface, trackContainer);
 
       if (!reverseFilterResult.ok()) {
