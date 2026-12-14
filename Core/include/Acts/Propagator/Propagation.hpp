@@ -1,0 +1,151 @@
+// This file is part of the ACTS project.
+//
+// Copyright (C) 2016 CERN for the benefit of the ACTS project
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+#pragma once
+
+#include "Acts/Definitions/Algebra.hpp"
+#include "Acts/Propagator/PropagationEvent.hpp"
+#include "Acts/Propagator/Propagator.hpp"
+#include "Acts/Utilities/Result.hpp"
+
+namespace Acts {
+
+/// @brief A propagation that the caller drives from surface to surface
+///
+/// The caller owns the loop. What an actor did becomes a statement in the
+/// loop, and what an aborter did becomes a @c break:
+///
+/// @code
+/// Propagation propagation(propagator, options);
+/// ACTS_CHECK(propagation.initialize(start, &target));
+/// while (true) {
+///   auto event = propagation.advance();
+///   if (!event.ok()) { return event.error(); }
+///   if (event->stopped()) { break; }
+///   // act on event->surface
+/// }
+/// auto result = propagation.finalize();
+/// @endcode
+///
+/// The stop conditions of the @c DefaultActor stay inside the propagation,
+/// because the path limit must limit the step size: the target surface, the
+/// path limit with the loop protection, the volume constraints and the end of
+/// the world.
+///
+/// The propagation owns its state and refers to the propagator, which must
+/// outlive it.
+///
+/// @tparam stepper_t Type of the stepper
+/// @tparam navigator_t Type of the navigator
+template <StepperConcept stepper_t, NavigatorConcept navigator_t>
+class Propagation {
+ public:
+  /// Type of the propagator
+  using Propagator = Acts::Propagator<stepper_t, navigator_t>;
+  /// Type of the stepper
+  using Stepper = stepper_t;
+  /// Type of the navigator
+  using Navigator = navigator_t;
+  /// Type of the propagation options
+  using Options = typename Propagator::template Options<>;
+  /// Type of the propagation state
+  using State = typename Propagator::template State<Options>;
+  /// Type of the start and end parameters
+  using BoundParameters = typename stepper_t::BoundParameters;
+  /// Type of the result of @ref finalize
+  using ResultType = typename Propagator::ResultType;
+
+  /// @param propagator The propagator, which must outlive the propagation
+  /// @param options The propagation options
+  Propagation(const Propagator& propagator, const Options& options)
+      : m_propagator(&propagator), m_state(propagator.makeState(options)) {}
+
+  /// @brief Set the start parameters and the optional target
+  ///
+  /// Initializes stepper and navigator and sets the path limit. The caller may
+  /// act on the start surface afterwards, before the first step.
+  ///
+  /// @param start The start parameters
+  /// @param target The target surface, or nullptr
+  /// @return Failure if the stepper, navigator or path limit setup fails
+  Result<void> initialize(const BoundParameters& start,
+                          const Surface* target = nullptr) {
+    m_target = target;
+    if (auto init = m_propagator->initialize(m_state, start, target);
+        !init.ok()) {
+      return init.error();
+    }
+    return m_propagator->begin(m_state);
+  }
+
+  /// @brief Check the stop conditions, then perform one step
+  /// @return The reached surface or the stop condition
+  Result<PropagationEvent> step() { return m_propagator->step(m_state); }
+
+  /// @brief Step until a surface is reached or a stop condition holds
+  /// @return The reached surface or the stop condition
+  Result<PropagationEvent> advance() { return m_propagator->advance(m_state); }
+
+  /// @brief Build the result at the end of the propagation
+  ///
+  /// Fails if a target is set and the propagation did not reach it.
+  ///
+  /// @param createFinalParameters Whether to transport to the target, the
+  ///        current surface or a curvilinear surface for the end parameters
+  /// @return The propagation result
+  Result<ResultType> finalize(bool createFinalParameters = true) {
+    m_state.stage = PropagatorStage::postPropagation;
+    return m_propagator->makeResult(m_state, Result<void>::success(),
+                                    createFinalParameters, m_target);
+  }
+
+  /// @return The propagator
+  const Propagator& propagator() const { return *m_propagator; }
+  /// @return The stepper
+  const Stepper& stepper() const { return m_propagator->stepper(); }
+  /// @return The navigator
+  const Navigator& navigator() const { return m_propagator->navigator(); }
+
+  /// @return The propagation state
+  State& state() { return m_state; }
+  /// @return The propagation state
+  const State& state() const { return m_state; }
+
+  /// @return The surface the navigator is on, or nullptr
+  const Surface* currentSurface() const {
+    return navigator().currentSurface(m_state.navigation);
+  }
+  /// @return The volume the navigator is in, or nullptr
+  const TrackingVolume* currentVolume() const {
+    return navigator().currentVolume(m_state.navigation);
+  }
+
+  /// @return The global position
+  Vector3 position() const { return stepper().position(m_state.stepping); }
+  /// @return The unit direction of the track
+  Vector3 direction() const { return stepper().direction(m_state.stepping); }
+  /// @return The momentum vector
+  Vector3 momentum() const { return stepper().momentum(m_state.stepping); }
+  /// @return The absolute momentum
+  double absoluteMomentum() const {
+    return stepper().absoluteMomentum(m_state.stepping);
+  }
+  /// @return The charge over momentum
+  double qOverP() const { return stepper().qOverP(m_state.stepping); }
+  /// @return The time
+  double time() const { return stepper().time(m_state.stepping); }
+  /// @return The path length of the stepper
+  double pathLength() const { return stepper().pathLength(m_state.stepping); }
+
+ private:
+  const Propagator* m_propagator;
+  State m_state;
+  const Surface* m_target = nullptr;
+};
+
+}  // namespace Acts

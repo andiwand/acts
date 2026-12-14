@@ -13,12 +13,14 @@
 #include "Acts/Propagator/ActorList.hpp"
 #include "Acts/Propagator/DefaultActor.hpp"
 #include "Acts/Propagator/NavigatorConcept.hpp"
+#include "Acts/Propagator/PropagationEvent.hpp"
 #include "Acts/Propagator/PropagatorOptions.hpp"
 #include "Acts/Propagator/PropagatorResult.hpp"
 #include "Acts/Propagator/PropagatorState.hpp"
 #include "Acts/Propagator/PropagatorTraits.hpp"
 #include "Acts/Propagator/StepperConcept.hpp"
 #include "Acts/Propagator/VoidNavigator.hpp"
+#include "Acts/Utilities/CompilerAttributes.hpp"
 #include "Acts/Utilities/Logger.hpp"
 #include "Acts/Utilities/Result.hpp"
 
@@ -46,6 +48,12 @@ class BasePropagator {
 
   virtual ~BasePropagator() = default;
 };
+
+/// A propagator state whose actor is the @c DefaultActor
+template <typename propagator_state_t>
+concept DefaultActorState =
+    std::same_as<typename propagator_state_t::options_type::actor_type,
+                 DefaultActor>;
 
 namespace detail {
 class PropagatorStub {};
@@ -252,29 +260,45 @@ class Propagator final
   template <typename propagator_state_t>
   Result<void> propagate(propagator_state_t& state) const;
 
-  /// @brief Choose the target of the next step
+  /// @brief Start a propagation that the caller drives
   ///
-  /// Refreshes position, direction and curvature from the stepper, so the
-  /// caller may change the stepper state before. Drops a target the navigator
-  /// no longer accepts and asks the navigator for a new one if there is none.
+  /// Call after @ref initialize. Sets the path limit of the options, lowered
+  /// by the loop protection. The caller may act on the start surface
+  /// afterwards and then calls @ref step or @ref advance.
   ///
-  /// @tparam propagator_state_t Type of the propagator state
+  /// @tparam propagator_state_t Type of the propagator state, with the
+  ///         @c DefaultActor as actor
   /// @param [in,out] state The propagator state
-  /// @return Failure if no target can be found or the step count limit is
-  ///         reached
+  /// @return Failure if the path limit cannot be set
   template <typename propagator_state_t>
-  Result<void> prepareStep(propagator_state_t& state) const;
+  Result<void> begin(propagator_state_t& state) const
+    requires DefaultActorState<propagator_state_t>;
 
-  /// @brief Perform one step towards the target of @ref prepareStep
+  /// @brief Check the stop conditions, then perform one step
   ///
-  /// Hands a reached surface to the navigator, which makes it the current
-  /// surface.
+  /// The stop conditions of the @c DefaultActor are checked before the step,
+  /// so they see what the caller did after the previous step. A stop is
+  /// therefore reported by the call after the step that reached it, e.g. the
+  /// target surface is first returned as the reached surface and then as the
+  /// stop condition.
   ///
-  /// @tparam propagator_state_t Type of the propagator state
+  /// @tparam propagator_state_t Type of the propagator state, with the
+  ///         @c DefaultActor as actor
   /// @param [in,out] state The propagator state
-  /// @return Failure if the step or the surface status update fails
+  /// @return The reached surface or the stop condition
   template <typename propagator_state_t>
-  Result<void> performStep(propagator_state_t& state) const;
+  Result<PropagationEvent> step(propagator_state_t& state) const
+    requires DefaultActorState<propagator_state_t>;
+
+  /// @brief Step until a surface is reached or a stop condition holds
+  ///
+  /// @tparam propagator_state_t Type of the propagator state, with the
+  ///         @c DefaultActor as actor
+  /// @param [in,out] state The propagator state
+  /// @return The reached surface or the stop condition
+  template <typename propagator_state_t>
+  Result<PropagationEvent> advance(propagator_state_t& state) const
+    requires DefaultActorState<propagator_state_t>;
 
   /// @brief Builds the propagator result object
   ///
@@ -306,9 +330,37 @@ class Propagator final
   template <typename propagator_state_t>
   Result<void> updateNavigationState(propagator_state_t& state) const;
 
+  // The step helpers have two callers, the actor loop and step(); without
+  // forced inlining they stay calls, which costs Fatras 1.7% of instructions
+
   /// Ask the navigator for targets until the stepper can reach one.
   template <typename propagator_state_t>
-  Result<NavigationTarget> getNextTarget(propagator_state_t& state) const;
+  ACTS_ALWAYS_INLINE Result<NavigationTarget> getNextTarget(
+      propagator_state_t& state) const;
+
+  /// @brief Choose the target of the next step
+  ///
+  /// Refreshes position, direction and curvature from the stepper, so the
+  /// caller may change the stepper state before. Drops a target the navigator
+  /// no longer accepts and asks the navigator for a new one if there is none.
+  ///
+  /// @tparam propagator_state_t Type of the propagator state
+  /// @param [in,out] state The propagator state
+  /// @return Failure if no target can be found or the step count limit is
+  ///         reached
+  template <typename propagator_state_t>
+  ACTS_ALWAYS_INLINE Result<void> prepareStep(propagator_state_t& state) const;
+
+  /// @brief Perform one step towards the target of @ref prepareStep
+  ///
+  /// Hands a reached surface to the navigator, which makes it the current
+  /// surface.
+  ///
+  /// @tparam propagator_state_t Type of the propagator state
+  /// @param [in,out] state The propagator state
+  /// @return Failure if the step or the surface status update fails
+  template <typename propagator_state_t>
+  ACTS_ALWAYS_INLINE Result<void> performStep(propagator_state_t& state) const;
 
   /// Implementation of propagation algorithm
   Stepper m_stepper;

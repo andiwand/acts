@@ -251,6 +251,62 @@ Result<void> Propagator<S, N>::propagate(propagator_state_t& state) const {
 }
 
 template <StepperConcept S, NavigatorConcept N>
+template <typename propagator_state_t>
+Result<void> Propagator<S, N>::begin(propagator_state_t& state) const
+  requires DefaultActorState<propagator_state_t>
+{
+  state.stage = PropagatorStage::prePropagation;
+  state.nextTarget = NavigationTarget::None();
+  return DefaultActor{}.act(state, m_stepper, m_navigator, state.actor,
+                            logger());
+}
+
+template <StepperConcept S, NavigatorConcept N>
+template <typename propagator_state_t>
+Result<PropagationEvent> Propagator<S, N>::step(propagator_state_t& state) const
+  requires DefaultActorState<propagator_state_t>
+{
+  const PropagationStop stop = DefaultActor{}.stopCondition(
+      state, m_stepper, m_navigator, state.actor, logger());
+  if (stop != PropagationStop::none) {
+    ACTS_VERBOSE("Propagation stopped: " << stop);
+    state.stage = PropagatorStage::postPropagation;
+    return PropagationEvent{.surface = nullptr, .stop = stop};
+  }
+
+  // The step count of the previous step is closed only now, as in the actor
+  // loop of propagate(state)
+  if (state.stage == PropagatorStage::postStep) {
+    ++state.steps;
+  }
+
+  if (auto prepared = prepareStep(state); !prepared.ok()) {
+    return prepared.error();
+  }
+  if (auto stepped = performStep(state); !stepped.ok()) {
+    return stepped.error();
+  }
+
+  return PropagationEvent{
+      .surface = m_navigator.currentSurface(state.navigation),
+      .stop = PropagationStop::none};
+}
+
+template <StepperConcept S, NavigatorConcept N>
+template <typename propagator_state_t>
+Result<PropagationEvent> Propagator<S, N>::advance(
+    propagator_state_t& state) const
+  requires DefaultActorState<propagator_state_t>
+{
+  while (true) {
+    Result<PropagationEvent> event = step(state);
+    if (!event.ok() || event->stopped() || event->surface != nullptr) {
+      return event;
+    }
+  }
+}
+
+template <StepperConcept S, NavigatorConcept N>
 template <typename propagator_options_t>
 auto Propagator<S, N>::propagate(const BoundParameters& start,
                                  const propagator_options_t& options,
