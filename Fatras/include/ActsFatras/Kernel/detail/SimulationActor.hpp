@@ -156,8 +156,8 @@ struct SimulationActor {
 
   /// Update the particle at the end of the propagation.
   ///
-  /// The propagation stopped without reaching a new surface, so there is no
-  /// interaction to simulate.
+  /// Called once after the stop, at the position of the last step, which
+  /// @ref afterStep already handled. There is no new surface to interact with.
   ///
   /// @tparam propagator_state_t is propagator state
   /// @tparam stepper_t is the stepper instance
