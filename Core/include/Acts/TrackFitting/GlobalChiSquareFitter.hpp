@@ -570,55 +570,52 @@ class Gx2Fitter {
     std::unordered_map<GeometryIdentifier, ScatteringProperties>*
         scatteringMap = nullptr;
 
-    /// @brief Gx2f actor operation
+    /// @brief Whether the fitter found all measurements
+    ///
+    /// @param result The result state object
+    /// @return True if all measurements are found
+    bool allMeasurementsFound(const State& result) const {
+      return result.measurementStates == inputMeasurements->size();
+    }
+
+    /// @brief Finish the fitter where the propagation ended
+    ///
+    /// @param result The mutable result state object
+    void finish(State& result) const {
+      // Remove the missing surfaces that occur after the last measurement
+      if (result.measurementStates > 0) {
+        result.missedActiveSurfaces.resize(result.measurementHoles);
+      }
+      result.finished = true;
+    }
+
+    /// @brief Handle a surface that the propagation reached
     ///
     /// @tparam propagator_state_t is the type of Propagator state
     /// @tparam stepper_t Type of the stepper
     /// @tparam navigator_t Type of the navigator
     ///
+    /// @param surface The surface
     /// @param state is the mutable propagator state object
     /// @param stepper The stepper in use
     /// @param navigator The navigator in use
     /// @param result is the mutable result state object
+    /// @return Failure of the material or measurement handling
     template <typename propagator_state_t, typename stepper_t,
               typename navigator_t>
-    Result<void> act(propagator_state_t& state, const stepper_t& stepper,
-                     const navigator_t& navigator, State& result,
-                     const Logger& /*logger*/) const {
+    Result<void> handleSurface(const Surface& surface,
+                               propagator_state_t& state,
+                               const stepper_t& stepper,
+                               const navigator_t& navigator,
+                               State& result) const {
       assert(result.fittedStates && "No MultiTrajectory set");
 
-      // Check if we can stop to propagate
-      if (result.measurementStates == inputMeasurements->size()) {
-        ACTS_DEBUG("Actor: finish: All measurements have been found.");
-        result.finished = true;
-      } else if (state.navigation.navigationBreak) {
-        ACTS_DEBUG("Actor: finish: navigationBreak.");
-        result.finished = true;
-      }
-
-      // End the propagation and return to the fitter
-      if (result.finished) {
-        // Remove the missing surfaces that occur after the last measurement
-        if (result.measurementStates > 0) {
-          result.missedActiveSurfaces.resize(result.measurementHoles);
-        }
-
-        return Result<void>::success();
-      }
-
-      // We are only interested in surfaces. If we are not on a surface, we
-      // continue the navigation
-      auto surface = navigator.currentSurface(state.navigation);
-      if (surface == nullptr) {
-        return Result<void>::success();
-      }
-
       ++result.surfaceCount;
-      const GeometryIdentifier geoId = surface->geometryId();
+      const GeometryIdentifier geoId = surface.geometryId();
       ACTS_DEBUG("Surface " << geoId << " detected.");
 
-      const bool surfaceIsSensitive = surface->isSensitive();
-      const bool surfaceHasMaterial = surface->hasMaterial();
+      const bool surfaceIsSensitive = surface.isSensitive();
+      const bool surfaceHasMaterial = surface.hasMaterial();
       // First we figure out, if we would need to look into material surfaces at
       // all. Later, we also check, if the material slab is valid, otherwise we
       // modify this flag to ignore the material completely.
@@ -635,7 +632,7 @@ class Gx2Fitter {
 
           const Result<MaterialSlab> slabResult =
               Acts::detail::evaluateMaterialSlab(
-                  state, stepper, *surface,
+                  state, stepper, surface,
                   Acts::detail::determineMaterialUpdateMode(
                       state, navigator, MaterialUpdateMode::FullUpdate));
           if (!slabResult.ok()) {
@@ -677,12 +674,12 @@ class Gx2Fitter {
       }
 
       // Here we handle all measurements
-      if (auto sourceLinkIt = inputMeasurements->find(surface);
+      if (auto sourceLinkIt = inputMeasurements->find(&surface);
           sourceLinkIt != inputMeasurements->end()) {
         ACTS_DEBUG("    The surface contains a measurement.");
 
         // Transport the covariance to the surface
-        auto transportRes = stepper.transportToBound(state.stepping, *surface,
+        auto transportRes = stepper.transportToBound(state.stepping, surface,
                                                      freeToBoundCorrection);
         if (!transportRes.ok()) {
           return transportRes.error();
@@ -701,9 +698,9 @@ class Gx2Fitter {
         // Set the trackStateProxy components with the state from the ongoing
         // propagation
         {
-          trackStateProxy.setReferenceSurface(surface->getSharedPtr());
+          trackStateProxy.setReferenceSurface(surface.getSharedPtr());
           // Bind the transported state to the current surface
-          auto res = stepper.boundParameters(state.stepping, *surface);
+          auto res = stepper.boundParameters(state.stepping, surface);
           if (!res.ok()) {
             return res.error();
           }
@@ -740,7 +737,7 @@ class Gx2Fitter {
                                trackStateProxy.referenceSurface(),
                                state.geoContext, trackStateProxy.smoothed()),
                            trackStateProxy.smoothed(),
-                           trackStateProxy.smoothedCovariance(), *surface);
+                           trackStateProxy.smoothedCovariance(), surface);
           }
         }
 
@@ -787,7 +784,7 @@ class Gx2Fitter {
             "a hole.");
 
         // Transport the covariance to the surface
-        auto transportRes = stepper.transportToBound(state.stepping, *surface,
+        auto transportRes = stepper.transportToBound(state.stepping, surface,
                                                      freeToBoundCorrection);
         if (!transportRes.ok()) {
           return transportRes.error();
@@ -806,9 +803,9 @@ class Gx2Fitter {
         // Set the trackStateProxy components with the state from the ongoing
         // propagation
         {
-          trackStateProxy.setReferenceSurface(surface->getSharedPtr());
+          trackStateProxy.setReferenceSurface(surface.getSharedPtr());
           // Bind the transported state to the current surface
-          auto res = stepper.boundParameters(state.stepping, *surface);
+          auto res = stepper.boundParameters(state.stepping, surface);
           if (!res.ok()) {
             return res.error();
           }
@@ -844,7 +841,7 @@ class Gx2Fitter {
                              trackStateProxy.referenceSurface(),
                              state.geoContext, trackStateProxy.smoothed()),
                          trackStateProxy.smoothed(),
-                         trackStateProxy.smoothedCovariance(), *surface);
+                         trackStateProxy.smoothedCovariance(), surface);
         }
 
         // Get and set the type flags
@@ -860,7 +857,7 @@ class Gx2Fitter {
           typeFlags.setIsHole();
 
           // Count the missed surface
-          result.missedActiveSurfaces.push_back(surface);
+          result.missedActiveSurfaces.push_back(&surface);
         }
 
         result.lastTrackIndex = currentTrackIndex;
@@ -895,7 +892,7 @@ class Gx2Fitter {
         }
 
         // Transport the covariance to the surface
-        auto transportRes = stepper.transportToBound(state.stepping, *surface,
+        auto transportRes = stepper.transportToBound(state.stepping, surface,
                                                      freeToBoundCorrection);
         if (!transportRes.ok()) {
           return transportRes.error();
@@ -913,9 +910,9 @@ class Gx2Fitter {
         // Set the trackStateProxy components with the state from the
         // ongoing propagation
         {
-          trackStateProxy.setReferenceSurface(surface->getSharedPtr());
+          trackStateProxy.setReferenceSurface(surface.getSharedPtr());
           // Bind the transported state to the current surface
-          auto res = stepper.boundParameters(state.stepping, *surface);
+          auto res = stepper.boundParameters(state.stepping, surface);
           if (!res.ok()) {
             return res.error();
           }
@@ -942,7 +939,7 @@ class Gx2Fitter {
           ACTS_DEBUG("    It is a hole.");
           typeFlags.setIsHole();
           // Count the missed surface
-          result.missedActiveSurfaces.push_back(surface);
+          result.missedActiveSurfaces.push_back(&surface);
         }
 
         result.lastTrackIndex = currentTrackIndex;
@@ -959,8 +956,7 @@ class Gx2Fitter {
 
   /// Propagate through the measurements once and collect the fitter states
   ///
-  /// The fitter step runs on the start surface, after every step and once
-  /// more if the propagation stops before the fitter is finished.
+  /// The fitter handles the start surface and every surface after it.
   ///
   /// @param params The start parameters
   /// @param propagatorOptions The propagation options
@@ -972,7 +968,10 @@ class Gx2Fitter {
       const BoundTrackParameters& params,
       const propagator_options_t& propagatorOptions, const Actor& actor,
       traj_t* fittedStates) const {
-    Propagation propagation(m_propagator, propagatorOptions);
+    // The fitter ends at the end of the world, whatever the options say
+    propagator_options_t options = propagatorOptions;
+    options.stopAtEndOfWorld = true;
+    Propagation propagation(m_propagator, options);
     if (auto init = propagation.initialize(params, nullptr); !init.ok()) {
       ACTS_DEBUG("Propagation initialization failed: " << init.error());
       return init.error();
@@ -981,29 +980,34 @@ class Gx2Fitter {
     Gx2FitterResult<traj_t> result;
     result.fittedStates = fittedStates;
 
-    auto fitterStep = [&]() {
-      return actor.act(propagation.state(), propagation.stepper(),
-                       propagation.navigator(), result, logger());
-    };
-    if (auto res = fitterStep(); !res.ok()) {
-      ACTS_DEBUG("Propagation failed: " << res.error());
-      return res.error();
-    }
-    while (!result.finished) {
-      auto event = propagation.step();
+    // Handle the start surface and every surface after it, until all
+    // measurements are found or the propagation stops
+    const Surface* surface = propagation.currentSurface();
+    while (true) {
+      if (surface != nullptr) {
+        if (auto res = actor.handleSurface(*surface, propagation.state(),
+                                           propagation.stepper(),
+                                           propagation.navigator(), result);
+            !res.ok()) {
+          ACTS_DEBUG("Propagation failed: " << res.error());
+          return res.error();
+        }
+      }
+      if (actor.allMeasurementsFound(result)) {
+        ACTS_DEBUG("All measurements have been found.");
+        break;
+      }
+      auto event = propagation.advance();
       if (!event.ok()) {
         ACTS_DEBUG("Propagation failed: " << event.error());
         return event.error();
       }
-      auto res = fitterStep();
-      if (!res.ok()) {
-        ACTS_DEBUG("Propagation failed: " << res.error());
-        return res.error();
-      }
       if (event->stopped()) {
         break;
       }
+      surface = event->surface;
     }
+    actor.finish(result);
     return result;
   }
 
