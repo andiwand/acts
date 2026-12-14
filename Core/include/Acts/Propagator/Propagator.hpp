@@ -252,6 +252,30 @@ class Propagator final
   template <typename propagator_state_t>
   Result<void> propagate(propagator_state_t& state) const;
 
+  /// @brief Choose the target of the next step
+  ///
+  /// Refreshes position, direction and curvature from the stepper, so the
+  /// caller may change the stepper state before. Drops a target the navigator
+  /// no longer accepts and asks the navigator for a new one if there is none.
+  ///
+  /// @tparam propagator_state_t Type of the propagator state
+  /// @param [in,out] state The propagator state
+  /// @return Failure if no target can be found or the step count limit is
+  ///         reached
+  template <typename propagator_state_t>
+  Result<void> prepareStep(propagator_state_t& state) const;
+
+  /// @brief Perform one step towards the target of @ref prepareStep
+  ///
+  /// Hands a reached surface to the navigator, which makes it the current
+  /// surface.
+  ///
+  /// @tparam propagator_state_t Type of the propagator state
+  /// @param [in,out] state The propagator state
+  /// @return Failure if the step or the surface status update fails
+  template <typename propagator_state_t>
+  Result<void> performStep(propagator_state_t& state) const;
+
   /// @brief Builds the propagator result object
   ///
   /// This function creates the propagator result object from the propagator
@@ -281,6 +305,10 @@ class Propagator final
   /// current stepper state. Propagates magnetic-field lookup failures.
   template <typename propagator_state_t>
   Result<void> updateNavigationState(propagator_state_t& state) const;
+
+  /// Ask the navigator for targets until the stepper can reach one.
+  template <typename propagator_state_t>
+  Result<NavigationTarget> getNextTarget(propagator_state_t& state) const;
 
   /// Implementation of propagation algorithm
   Stepper m_stepper;
