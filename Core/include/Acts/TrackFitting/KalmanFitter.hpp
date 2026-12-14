@@ -225,9 +225,6 @@ struct KalmanFitterResult {
 
   /// Measurement surfaces without hits
   std::vector<const Surface*> missedActiveSurfaces;
-
-  /// Signed path limit of the loop protection
-  double pathLimit = std::numeric_limits<double>::max();
 };
 
 /// Kalman fitter implementation.
@@ -320,7 +317,18 @@ class KalmanFitter {
     /// Logger helper
     const Logger& logger() const { return *actorLogger; }
 
-    /// @brief Kalman actor operation
+    /// @brief Whether the filter handled all measurements
+    ///
+    /// @param result The result state object
+    /// @return True if all measurements are handled
+    bool allMeasurementsHandled(const State& result) const {
+      return result.measurementStates == inputMeasurements.size();
+    }
+
+    /// @brief Finish the filter where the propagation ended
+    ///
+    /// Binds the parameters to the target surface if the propagation ended
+    /// there.
     ///
     /// @tparam propagator_state_t is the type of Propagator state
     /// @tparam stepper_t Type of the stepper
@@ -330,95 +338,32 @@ class KalmanFitter {
     /// @param stepper The stepper in use
     /// @param navigator The navigator in use
     /// @param result is the mutable result state object
+    /// @return Failure of the transport to the target surface
     template <typename propagator_state_t, typename stepper_t,
               typename navigator_t>
-    Result<void> act(propagator_state_t& state, const stepper_t& stepper,
-                     const navigator_t& navigator, State& result,
-                     const Logger& /*logger*/) const {
-      assert(result.fittedStates && "No MultiTrajectory set");
+    Result<void> finish(propagator_state_t& state, const stepper_t& stepper,
+                        const navigator_t& navigator, State& result) const {
+      if (detail::surfaceReached(state, navigator, targetSurface, logger())) {
+        ACTS_VERBOSE("Setting fitted parameters at target surface");
 
-      if (result.finished) {
-        return Result<void>::success();
-      }
-
-      ACTS_VERBOSE("KalmanFitter step at pos: "
-                   << stepper.position(state.stepping).transpose()
-                   << " dir: " << stepper.direction(state.stepping).transpose()
-                   << " momentum: "
-                   << stepper.absoluteMomentum(state.stepping));
-
-      // Initialize the path limit
-      if (result.pathLimit == std::numeric_limits<double>::max()) {
-        detail::setupLoopProtection(state, stepper, result.pathLimit, true,
-                                    logger());
-      }
-
-      // Update:
-      // - Waiting for a current surface
-      const Surface* surface = navigator.currentSurface(state.navigation);
-      if (surface != nullptr) {
-        // Check if the surface is in the measurement map
-        // -> Get the measurement / calibrate
-        // -> Create the predicted state
-        // -> Check outlier behavior, if non-outlier:
-        // -> Perform the kalman update
-        // -> Fill track state information & update stepper information
-
-        ACTS_VERBOSE("Perform " << state.options.direction << " filter step");
-        auto res = filter(*surface, state, stepper, navigator, result);
+        auto transportRes =
+            stepper.transportToBound(state.stepping, *targetSurface);
+        if (!transportRes.ok()) {
+          ACTS_DEBUG("Error while transporting to the target surface: "
+                     << transportRes.error() << " "
+                     << transportRes.error().message());
+          return transportRes.error();
+        }
+        auto res = stepper.boundParameters(state.stepping, *targetSurface);
         if (!res.ok()) {
-          ACTS_DEBUG("Error in " << state.options.direction
-                                 << " filter: " << res.error());
+          ACTS_DEBUG("Error while binding to the target surface: "
+                     << res.error() << " " << res.error().message());
           return res.error();
         }
+        result.fittedParameters = std::move(*res);
       }
 
-      // Finalization:
-      // when all track states have been handled or an abort condition is met
-      const bool isTrackComplete =
-          result.measurementStates == inputMeasurements.size();
-      const bool isEndOfWorldReached =
-          detail::endOfWorldReached(state, navigator);
-      const bool isVolumeConstraintReached =
-          detail::volumeConstraintReached(state, navigator, logger());
-      const bool isPathLimitReached =
-          detail::pathLimitReached(state, stepper, result.pathLimit, logger());
-      const bool isTargetReached =
-          detail::surfaceReached(state, navigator, targetSurface, logger());
-      if (isTrackComplete || isEndOfWorldReached || isVolumeConstraintReached ||
-          isPathLimitReached || isTargetReached) {
-        ACTS_VERBOSE(
-            "Finalizing Kalman fit: "
-            << (isTrackComplete ? "track complete; " : "")
-            << (isEndOfWorldReached ? "end of world reached; " : "")
-            << (isVolumeConstraintReached ? "volume constraint reached; " : "")
-            << (isPathLimitReached ? "path limit reached; " : "")
-            << (isTargetReached ? "target surface reached; " : ""));
-
-        if (isTargetReached) {
-          ACTS_VERBOSE("Setting fitted parameters at target surface");
-
-          // Bind the parameter to the target surface
-          auto transportRes =
-              stepper.transportToBound(state.stepping, *targetSurface);
-          if (!transportRes.ok()) {
-            ACTS_DEBUG("Error while transporting to the target surface: "
-                       << transportRes.error() << " "
-                       << transportRes.error().message());
-            return transportRes.error();
-          }
-          auto res = stepper.boundParameters(state.stepping, *targetSurface);
-          if (!res.ok()) {
-            ACTS_DEBUG("Error while binding to the target surface: "
-                       << res.error() << " " << res.error().message());
-            return res.error();
-          }
-          result.fittedParameters = std::move(*res);
-        }
-
-        result.finished = true;
-      }
-
+      result.finished = true;
       return Result<void>::success();
     }
 
@@ -757,6 +702,8 @@ class KalmanFitter {
 
     // Set the trivial propagator options
     propagatorOptions.setPlainOptions(kfOptions.propagatorPlainOptions);
+    // The filter ends at the end of the world, whatever the options say
+    propagatorOptions.stopAtEndOfWorld = true;
 
     if (reverseDirection) {
       propagatorOptions.direction = propagatorOptions.direction.invert();
@@ -808,30 +755,40 @@ class KalmanFitter {
     KalmanFitterResult<traj_t> kalmanResult;
     kalmanResult.fittedStates = &trackContainer.trackStateContainer();
 
-    // Run the filter on the start surface, after every step, and once more
-    // if the propagation stops before the filter is finished
-    auto filterStep = [&]() {
-      return kalmanActor.act(propagation.state(), propagation.stepper(),
-                             propagation.navigator(), kalmanResult, logger());
-    };
-    if (auto res = filterStep(); !res.ok()) {
-      ACTS_DEBUG("Propagation failed: " << res.error());
-      return res.error();
-    }
-    while (!kalmanResult.finished) {
-      auto event = propagation.step();
+    // Filter on the start surface and on every surface after it, until all
+    // measurements are handled or the propagation stops
+    const Surface* surface = propagation.currentSurface();
+    while (true) {
+      if (surface != nullptr) {
+        ACTS_VERBOSE("Perform " << propagatorOptions.direction
+                                << " filter step");
+        auto res = kalmanActor.filter(*surface, propagation.state(),
+                                      propagation.stepper(),
+                                      propagation.navigator(), kalmanResult);
+        if (!res.ok()) {
+          ACTS_DEBUG("Error in " << propagatorOptions.direction
+                                 << " filter: " << res.error());
+          return res.error();
+        }
+      }
+      if (kalmanActor.allMeasurementsHandled(kalmanResult)) {
+        break;
+      }
+      auto event = propagation.advance();
       if (!event.ok()) {
         ACTS_DEBUG("Propagation failed: " << event.error());
         return event.error();
       }
-      auto res = filterStep();
-      if (!res.ok()) {
-        ACTS_DEBUG("Propagation failed: " << res.error());
-        return res.error();
-      }
       if (event->stopped()) {
         break;
       }
+      surface = event->surface;
+    }
+    if (auto res =
+            kalmanActor.finish(propagation.state(), propagation.stepper(),
+                               propagation.navigator(), kalmanResult);
+        !res.ok()) {
+      return res.error();
     }
 
     /// It could happen that the fit ends in zero measurement states.
