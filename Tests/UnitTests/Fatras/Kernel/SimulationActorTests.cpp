@@ -151,7 +151,6 @@ struct MockPropagatorState {
   MockNavigatorState navigation;
   MockStepperState stepping;
   GeometryContext geoContext = GeometryContext::dangerouslyDefaultConstruct();
-  PropagatorStage stage = PropagatorStage::invalid;
 
   struct {
     std::vector<std::uint32_t> constrainToVolumeIds;
@@ -191,7 +190,6 @@ struct Fixture {
     actor.generator = &generator;
     actor.interactions.energyLoss = energyLoss;
     actor.initialParticle = particle;
-    state.stage = PropagatorStage::postStep;
     state.navigation.currentSurface = surface.get();
     state.stepping.pos = particle.position();
     state.stepping.time = particle.time();
@@ -230,16 +228,10 @@ BOOST_AUTO_TEST_CASE(HitsOnEmptySurface) {
   BOOST_CHECK_EQUAL(f.actor.initialParticle.energy(), f.e);
 
   // call.actor: pre propagation
-  f.state.stage = PropagatorStage::prePropagation;
-  BOOST_CHECK(
-      f.actor.act(f.state, f.stepper, f.navigator, f.result, getDummyLogger())
-          .ok());
+  f.actor.start(f.state, f.stepper, f.navigator, f.result);
 
   // call.actor: surface selection -> one hit, no material -> no secondary
-  f.state.stage = PropagatorStage::postStep;
-  BOOST_CHECK(
-      f.actor.act(f.state, f.stepper, f.navigator, f.result, getDummyLogger())
-          .ok());
+  f.actor.afterStep(f.state, f.stepper, f.navigator, f.result);
   BOOST_CHECK(f.result.isAlive);
   CHECK_CLOSE_REL(f.result.particle.energy(), f.e, tol);
   BOOST_CHECK_EQUAL(f.result.generatedParticles.size(), 0u);
@@ -264,10 +256,7 @@ BOOST_AUTO_TEST_CASE(HitsOnEmptySurface) {
   BOOST_CHECK_EQUAL(f.state.stepping.p, f.result.particle.absoluteMomentum());
 
   // call.actor again: one more hit, still no secondary
-  f.state.stage = PropagatorStage::postStep;
-  BOOST_CHECK(
-      f.actor.act(f.state, f.stepper, f.navigator, f.result, getDummyLogger())
-          .ok());
+  f.actor.afterStep(f.state, f.stepper, f.navigator, f.result);
   BOOST_CHECK(f.result.isAlive);
   CHECK_CLOSE_REL(f.result.particle.energy(), f.e, tol);
   BOOST_CHECK_EQUAL(f.result.generatedParticles.size(), 0u);
@@ -313,16 +302,10 @@ BOOST_AUTO_TEST_CASE(HitsOnMaterialSurface) {
   BOOST_CHECK_EQUAL(f.actor.initialParticle.energy(), f.e);
 
   // call.actor: pre propagation
-  f.state.stage = PropagatorStage::prePropagation;
-  BOOST_CHECK(
-      f.actor.act(f.state, f.stepper, f.navigator, f.result, getDummyLogger())
-          .ok());
+  f.actor.start(f.state, f.stepper, f.navigator, f.result);
 
   // call.actor: surface selection -> one hit, material -> one secondary
-  f.state.stage = PropagatorStage::postStep;
-  BOOST_CHECK(
-      f.actor.act(f.state, f.stepper, f.navigator, f.result, getDummyLogger())
-          .ok());
+  f.actor.afterStep(f.state, f.stepper, f.navigator, f.result);
   BOOST_CHECK(f.result.isAlive);
   CHECK_CLOSE_REL(f.result.particle.energy(), f.e - 125_MeV, tol);
   BOOST_CHECK_EQUAL(f.result.generatedParticles.size(), 1u);
@@ -349,10 +332,7 @@ BOOST_AUTO_TEST_CASE(HitsOnMaterialSurface) {
                   tol);
 
   // call.actor again: one more hit, one more secondary
-  f.state.stage = PropagatorStage::postStep;
-  BOOST_CHECK(
-      f.actor.act(f.state, f.stepper, f.navigator, f.result, getDummyLogger())
-          .ok());
+  f.actor.afterStep(f.state, f.stepper, f.navigator, f.result);
   BOOST_CHECK(f.result.isAlive);
   CHECK_CLOSE_REL(f.result.particle.energy(), f.e - 250_MeV, tol);
   BOOST_CHECK_EQUAL(f.result.generatedParticles.size(), 2u);
@@ -398,16 +378,10 @@ BOOST_AUTO_TEST_CASE(NoHitsEmptySurface) {
   BOOST_CHECK_EQUAL(f.actor.initialParticle.energy(), f.e);
 
   // call.actor: pre propagation
-  f.state.stage = PropagatorStage::prePropagation;
-  BOOST_CHECK(
-      f.actor.act(f.state, f.stepper, f.navigator, f.result, getDummyLogger())
-          .ok());
+  f.actor.start(f.state, f.stepper, f.navigator, f.result);
 
   // call.actor: no surface sel. -> no hit, no material -> no secondary
-  f.state.stage = PropagatorStage::postStep;
-  BOOST_CHECK(
-      f.actor.act(f.state, f.stepper, f.navigator, f.result, getDummyLogger())
-          .ok());
+  f.actor.afterStep(f.state, f.stepper, f.navigator, f.result);
   BOOST_CHECK(f.result.isAlive);
   CHECK_CLOSE_REL(f.result.particle.energy(), f.e, tol);
   BOOST_CHECK_EQUAL(f.result.generatedParticles.size(), 0u);
@@ -432,10 +406,7 @@ BOOST_AUTO_TEST_CASE(NoHitsEmptySurface) {
   BOOST_CHECK_EQUAL(f.state.stepping.p, f.result.particle.absoluteMomentum());
 
   // call.actor again: no hit, still no secondary
-  f.state.stage = PropagatorStage::postStep;
-  BOOST_CHECK(
-      f.actor.act(f.state, f.stepper, f.navigator, f.result, getDummyLogger())
-          .ok());
+  f.actor.afterStep(f.state, f.stepper, f.navigator, f.result);
   BOOST_CHECK(f.result.isAlive);
   CHECK_CLOSE_REL(f.result.particle.energy(), f.e, tol);
   BOOST_CHECK_EQUAL(f.result.generatedParticles.size(), 0u);
@@ -471,16 +442,10 @@ BOOST_AUTO_TEST_CASE(NoHitsMaterialSurface) {
   Fixture<NoSurface> f(125_MeV, makeMaterialSurface());
 
   // call.actor: pre propagation
-  f.state.stage = PropagatorStage::prePropagation;
-  BOOST_CHECK(
-      f.actor.act(f.state, f.stepper, f.navigator, f.result, getDummyLogger())
-          .ok());
+  f.actor.start(f.state, f.stepper, f.navigator, f.result);
 
   // call.actor: no surface sel. -> no hit, material -> one secondary
-  f.state.stage = PropagatorStage::postStep;
-  BOOST_CHECK(
-      f.actor.act(f.state, f.stepper, f.navigator, f.result, getDummyLogger())
-          .ok());
+  f.actor.afterStep(f.state, f.stepper, f.navigator, f.result);
   BOOST_CHECK(f.result.isAlive);
   CHECK_CLOSE_REL(f.result.particle.energy(), f.e - 125_MeV, tol);
   BOOST_CHECK_EQUAL(f.result.generatedParticles.size(), 1u);
@@ -506,10 +471,7 @@ BOOST_AUTO_TEST_CASE(NoHitsMaterialSurface) {
                   tol);
 
   // call.actor again: still no hit, one more secondary
-  f.state.stage = PropagatorStage::postStep;
-  BOOST_CHECK(
-      f.actor.act(f.state, f.stepper, f.navigator, f.result, getDummyLogger())
-          .ok());
+  f.actor.afterStep(f.state, f.stepper, f.navigator, f.result);
   BOOST_CHECK(f.result.isAlive);
   CHECK_CLOSE_REL(f.result.particle.energy(), f.e - 250_MeV, tol);
   BOOST_CHECK_EQUAL(f.result.generatedParticles.size(), 2u);
@@ -549,16 +511,10 @@ BOOST_AUTO_TEST_CASE(Decay) {
   const auto gammaInv = f.m / f.e;
 
   // call.actor: pre propagation
-  f.state.stage = PropagatorStage::prePropagation;
-  BOOST_CHECK(
-      f.actor.act(f.state, f.stepper, f.navigator, f.result, getDummyLogger())
-          .ok());
+  f.actor.start(f.state, f.stepper, f.navigator, f.result);
 
   // first step w/ defaults leaves particle alive
-  f.state.stage = PropagatorStage::postStep;
-  BOOST_CHECK(
-      f.actor.act(f.state, f.stepper, f.navigator, f.result, getDummyLogger())
-          .ok());
+  f.actor.afterStep(f.state, f.stepper, f.navigator, f.result);
   BOOST_CHECK(f.result.isAlive);
   BOOST_CHECK_EQUAL(f.result.particle.particleId(), f.pid);
   BOOST_CHECK_EQUAL(f.result.particle.process(), f.proc);
@@ -569,11 +525,8 @@ BOOST_AUTO_TEST_CASE(Decay) {
   BOOST_CHECK_EQUAL(f.result.particle.properTime(), 0_ns);
 
   // second step w/ defaults increases proper time
-  f.state.stage = PropagatorStage::postStep;
   f.state.stepping.time += 1_ns;
-  BOOST_CHECK(
-      f.actor.act(f.state, f.stepper, f.navigator, f.result, getDummyLogger())
-          .ok());
+  f.actor.afterStep(f.state, f.stepper, f.navigator, f.result);
   BOOST_CHECK(f.result.isAlive);
   BOOST_CHECK_EQUAL(f.result.particle.particleId(), f.pid);
   BOOST_CHECK_EQUAL(f.result.particle.process(), f.proc);
@@ -584,12 +537,9 @@ BOOST_AUTO_TEST_CASE(Decay) {
   CHECK_CLOSE_REL(f.result.particle.properTime(), gammaInv * 1_ns, tol);
 
   // third step w/ proper time limit decays the particle
-  f.state.stage = PropagatorStage::postStep;
   f.state.stepping.time += 1_ns;
   f.result.properTimeLimit = f.result.particle.properTime() + gammaInv * 0.5_ns;
-  BOOST_CHECK(
-      f.actor.act(f.state, f.stepper, f.navigator, f.result, getDummyLogger())
-          .ok());
+  f.actor.afterStep(f.state, f.stepper, f.navigator, f.result);
   BOOST_CHECK(!f.result.isAlive);
   BOOST_CHECK_EQUAL(f.result.particle.particleId(), f.pid);
   BOOST_CHECK_EQUAL(f.result.particle.process(), f.proc);
