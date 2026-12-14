@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "Acts/Propagator/PropagationEvent.hpp"
 #include "Acts/Propagator/PropagatorState.hpp"
 #include "Acts/Propagator/detail/AbortConditions.hpp"
 #include "Acts/Propagator/detail/LoopProtection.hpp"
@@ -60,6 +61,43 @@ struct DefaultActor {
     return Result<void>::success();
   }
 
+  /// Find the stop condition that holds
+  ///
+  /// The conditions are checked in the order of @ref PropagationStop. The path
+  /// limit check constrains the next step to the remaining distance.
+  ///
+  /// @param [in,out] state The propagation state
+  /// @param [in] stepper Stepper used for the propagation
+  /// @param [in] navigator Navigator used for the propagation
+  /// @param [in] actorState The state of this actor
+  /// @param [in] logger A logger instance
+  /// @return The stop condition, or @c PropagationStop::none
+  template <typename propagator_state_t, typename stepper_t,
+            typename navigator_t>
+  PropagationStop stopCondition(propagator_state_t& state,
+                                const stepper_t& stepper,
+                                const navigator_t& navigator,
+                                const State& actorState,
+                                const Logger& logger) const {
+    if (state.options.stopAtEndOfWorld &&
+        detail::endOfWorldReached(state, navigator)) {
+      return PropagationStop::endOfWorld;
+    }
+    if (detail::volumeConstraintReached(state, navigator, logger)) {
+      return PropagationStop::volumeConstraint;
+    }
+    if (detail::surfaceReached(state, navigator,
+                               navigator.targetSurface(state.navigation),
+                               logger)) {
+      return PropagationStop::target;
+    }
+    if (detail::pathLimitReached(state, stepper, actorState.pathLimit,
+                                 logger)) {
+      return PropagationStop::pathLimit;
+    }
+    return PropagationStop::none;
+  }
+
   /// Check the abort conditions
   ///
   /// @param [in,out] state The propagation state
@@ -74,14 +112,8 @@ struct DefaultActor {
   bool checkAbort(propagator_state_t& state, const stepper_t& stepper,
                   const navigator_t& navigator, const State& actorState,
                   const Logger& logger) const {
-    return (state.options.stopAtEndOfWorld &&
-            detail::endOfWorldReached(state, navigator)) ||
-           detail::volumeConstraintReached(state, navigator, logger) ||
-           detail::surfaceReached(state, navigator,
-                                  navigator.targetSurface(state.navigation),
-                                  logger) ||
-           detail::pathLimitReached(state, stepper, actorState.pathLimit,
-                                    logger);
+    return stopCondition(state, stepper, navigator, actorState, logger) !=
+           PropagationStop::none;
   }
 };
 
