@@ -190,34 +190,32 @@ struct GaussianSumFitter {
                     bwdPropInitializer, trackContainer);
   }
 
-  /// Run the GSF step on the start surface, after every step, and once more
-  /// after the propagation stops
+  /// Run the GSF on the start surface and on every surface after it, until
+  /// all measurements are found or the propagation stops
   template <typename propagation_t>
   Result<void> runPass(propagation_t& propagation, const GsfActor& actor,
                        typename GsfActor::State& result) const {
-    auto gsfStep = [&]() {
-      return actor.act(propagation.state(), propagation.stepper(),
-                       propagation.navigator(), result, propagation.logger());
-    };
-    if (auto res = gsfStep(); !res.ok()) {
-      return res.error();
-    }
+    bool onSurface = propagation.currentSurface() != nullptr;
     while (true) {
-      // The GSF stops itself once all measurements are found, after one
-      // more call as at the end of the propagation
-      if (actor.allMeasurementsFound(result)) {
-        return gsfStep();
+      if (onSurface) {
+        if (auto res = actor.act(propagation.state(), propagation.stepper(),
+                                 propagation.navigator(), result,
+                                 propagation.logger());
+            !res.ok()) {
+          return res.error();
+        }
       }
-      auto event = propagation.step();
+      if (actor.allMeasurementsFound(result)) {
+        return Result<void>::success();
+      }
+      auto event = propagation.advance();
       if (!event.ok()) {
         return event.error();
-      }
-      if (auto res = gsfStep(); !res.ok()) {
-        return res.error();
       }
       if (event->stopped()) {
         return Result<void>::success();
       }
+      onSurface = true;
     }
   }
 
