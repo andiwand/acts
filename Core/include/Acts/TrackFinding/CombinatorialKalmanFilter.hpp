@@ -310,9 +310,6 @@ class CombinatorialKalmanFilter {
       /// Whether to keep the track of the finished path
       bool keepTrack = false;
 
-      /// Signed path limit of the loop protection
-      double pathLimit = std::numeric_limits<double>::max();
-
       /// Bremsstrahlung-only buffers
       [[no_unique_address]] std::conditional_t<IsMultiStepper, BremBuffers,
                                                NoBremState> brem;
@@ -365,126 +362,57 @@ class CombinatorialKalmanFilter {
 
     const Logger& logger() const { return *actorLogger; }
 
-    /// @brief CombinatorialKalmanFilter actor operation
+    /// @brief End the path where the propagation stopped
+    ///
+    /// Binds the parameters of the current branch to the target surface if the
+    /// propagation stopped there, and keeps the track.
     ///
     /// @tparam propagator_state_t Type of the Propagator state
     /// @tparam stepper_t Type of the stepper
     ///
+    /// @param stop Why the propagation stopped
     /// @param state is the mutable propagator state object
     /// @param stepper is the stepper in use
-    /// @param navigator is the navigator in use
     /// @param result is the mutable result state object
-    template <typename propagator_state_t, typename stepper_t,
-              typename navigator_t>
-    Result<void> act(propagator_state_t& state, const stepper_t& stepper,
-                     const navigator_t& navigator, State& result,
-                     const Logger& /*logger*/) const {
-      ACTS_VERBOSE("CKF Actor called");
+    /// @return Failure of the transport to the target surface
+    template <typename propagator_state_t, typename stepper_t>
+    Result<void> stop(PropagationStop stop, propagator_state_t& state,
+                      const stepper_t& stepper, State& result) const {
+      ACTS_VERBOSE("Propagation stopped: " << stop);
 
-      assert(result.trackStates && "No MultiTrajectory set");
-
-      if (state.stage == PropagatorStage::prePropagation) {
-        detail::setupLoopProtection(state, stepper, result.pathLimit, true,
-                                    logger());
-        if (result.continuesBranch || skipPrePropagationUpdate) {
-          ACTS_VERBOSE("Skip the filter step on the start surface");
-          return leaveStartSurface(state, stepper, navigator, result);
+      if (stop == PropagationStop::target) {
+        // Bind the parameter to the target surface
+        auto transportRes =
+            stepper.transportToBound(state.stepping, *targetSurface);
+        if (!transportRes.ok()) {
+          ACTS_DEBUG("Error while transporting to the target surface: "
+                     << transportRes.error() << " "
+                     << transportRes.error().message());
+          return transportRes.error();
         }
-      }
-      if (state.stage == PropagatorStage::postPropagation) {
-        ACTS_VERBOSE("Skip post-propagation action");
-        return Result<void>::success();
-      }
-
-      ACTS_VERBOSE("CombinatorialKalmanFilter step");
-
-      assert(result.currentBranch.has_value() && "No current branch");
-      assert(!result.finished && "Should never reach this when finished");
-
-      // Update:
-      // - Waiting for a current surface
-      if (const Surface* surface = navigator.currentSurface(state.navigation);
-          surface != nullptr) {
-        // There are three scenarios:
-        // 1) The surface is in the measurement map
-        // -> Select source links
-        // -> Perform the kalman update for selected non-outlier source links
-        // -> Add track states in multitrajectory. Multiple states mean branch
-        // splitting.
-        // -> Call branch stopper to justify each branch
-        // -> If there is non-outlier state, update stepper information
-        // 2) The surface is not in the measurement map but with material or is
-        // an active surface
-        // -> Add a hole or passive material state in multitrajectory
-        // -> Call branch stopper to justify the branch
-        // 3) The surface is neither in the measurement map nor with material
-        // -> Do nothing
-        ACTS_VERBOSE("Perform filter step");
-        auto res = filter(*surface, state, stepper, navigator, result);
+        auto res = stepper.boundParameters(state.stepping, *targetSurface);
         if (!res.ok()) {
-          ACTS_DEBUG("Error in filter: " << res.error().message());
+          ACTS_DEBUG("Error while binding to the target surface: "
+                     << res.error() << " " << res.error().message());
           return res.error();
         }
 
-        if (result.finished) {
-          ACTS_VERBOSE("CKF Actor returns after filter step");
-          return Result<void>::success();
+        const auto& boundParams = *res;
+        TrackProxy currentBranch = *result.currentBranch;
+        // Assign the fitted parameters
+        if constexpr (!IsMultiStepper) {
+          currentBranch.parameters() = boundParams.parameters();
+          currentBranch.covariance() = *boundParams.covariance();
+        } else {
+          const auto singleParams = boundParams.merge(brem.mergeMethod);
+          currentBranch.parameters() = singleParams.parameters();
+          currentBranch.covariance() = *singleParams.covariance();
         }
+        currentBranch.setReferenceSurface(
+            boundParams.referenceSurface().getSharedPtr());
       }
 
-      const bool isEndOfWorldReached =
-          detail::endOfWorldReached(state, navigator);
-      const bool isVolumeConstraintReached =
-          detail::volumeConstraintReached(state, navigator, logger());
-      const bool isPathLimitReached =
-          detail::pathLimitReached(state, stepper, result.pathLimit, logger());
-      const bool isTargetReached =
-          detail::surfaceReached(state, navigator, targetSurface, logger());
-      if (isEndOfWorldReached || isVolumeConstraintReached ||
-          isPathLimitReached || isTargetReached) {
-        if (isEndOfWorldReached) {
-          ACTS_VERBOSE("End of world reached");
-        } else if (isVolumeConstraintReached) {
-          ACTS_VERBOSE("Volume constraint reached");
-        } else if (isPathLimitReached) {
-          ACTS_VERBOSE("Path limit reached");
-        } else if (isTargetReached) {
-          ACTS_VERBOSE("Target surface reached");
-
-          // Bind the parameter to the target surface
-          auto transportRes =
-              stepper.transportToBound(state.stepping, *targetSurface);
-          if (!transportRes.ok()) {
-            ACTS_DEBUG("Error while transporting to the target surface: "
-                       << transportRes.error() << " "
-                       << transportRes.error().message());
-            return transportRes.error();
-          }
-          auto res = stepper.boundParameters(state.stepping, *targetSurface);
-          if (!res.ok()) {
-            ACTS_DEBUG("Error while binding to the target surface: "
-                       << res.error() << " " << res.error().message());
-            return res.error();
-          }
-
-          const auto& boundParams = *res;
-          TrackProxy currentBranch = *result.currentBranch;
-          // Assign the fitted parameters
-          if constexpr (!IsMultiStepper) {
-            currentBranch.parameters() = boundParams.parameters();
-            currentBranch.covariance() = *boundParams.covariance();
-          } else {
-            const auto singleParams = boundParams.merge(brem.mergeMethod);
-            currentBranch.parameters() = singleParams.parameters();
-            currentBranch.covariance() = *singleParams.covariance();
-          }
-          currentBranch.setReferenceSurface(
-              boundParams.referenceSurface().getSharedPtr());
-        }
-
-        finishPath(result, BranchStopperResult::StopAndKeep);
-      }
-
+      finishPath(result, BranchStopperResult::StopAndKeep);
       return Result<void>::success();
     }
 
@@ -1229,6 +1157,10 @@ class CombinatorialKalmanFilter {
 
     // Set the trivial propagator options
     propOptions.setPlainOptions(tfOptions.propagatorPlainOptions);
+    // The CKF has no path limit of its own beyond the loop protection
+    propOptions.pathLimit = std::numeric_limits<double>::max();
+    // The CKF ends a path at the end of the world, whatever the options say
+    propOptions.stopAtEndOfWorld = true;
 
     Actor combKalmanActor;
     combKalmanActor.targetSurface = tfOptions.targetSurface;
@@ -1321,30 +1253,58 @@ class CombinatorialKalmanFilter {
     }
     propagation.state().steps = steps;
 
-    // Run the filter step on the start surface, after every step, and once
-    // more if the propagation stops before the path is finished
-    auto filterStep = [&]() {
-      return run.actor.act(propagation.state(), propagation.stepper(),
-                           propagation.navigator(), run.path, logger());
-    };
-    Result<void> propagationResult = filterStep();
-    while (propagationResult.ok() && !run.path.finished) {
-      auto event = propagation.step();
-      if (!event.ok()) {
-        propagationResult = event.error();
-        break;
-      }
-      propagationResult = filterStep();
-      if (event->stopped()) {
-        break;
-      }
-    }
-    if (!propagationResult.ok()) {
-      ACTS_DEBUG("Propagation failed: " << propagationResult.error() << " "
-                                        << propagationResult.error().message()
+    const Actor& actor = run.actor;
+    typename Actor::State& path = run.path;
+    auto fail = [&](std::error_code error) -> Result<void> {
+      ACTS_DEBUG("Propagation failed: " << error << " " << error.message()
                                         << " with the parameters: \n"
                                         << parameters.parameters());
-      return propagationResult.error();
+      return error;
+    };
+
+    // A continued branch was filtered on its start surface by the previous
+    // path, so the path only leaves it
+    const Surface* surface = propagation.currentSurface();
+    if (path.continuesBranch || actor.skipPrePropagationUpdate) {
+      ACTS_VERBOSE("Skip the filter step on the start surface");
+      if (auto res = actor.leaveStartSurface(propagation.state(),
+                                             propagation.stepper(),
+                                             propagation.navigator(), path);
+          !res.ok()) {
+        return fail(res.error());
+      }
+      surface = nullptr;
+    }
+
+    // Filter on every surface until the branch stopper or the propagation
+    // ends the path
+    while (true) {
+      if (surface != nullptr) {
+        ACTS_VERBOSE("Perform filter step");
+        if (auto res = actor.filter(*surface, propagation.state(),
+                                    propagation.stepper(),
+                                    propagation.navigator(), path);
+            !res.ok()) {
+          ACTS_DEBUG("Error in filter: " << res.error().message());
+          return fail(res.error());
+        }
+        if (path.finished) {
+          break;
+        }
+      }
+      auto event = propagation.advance();
+      if (!event.ok()) {
+        return fail(event.error());
+      }
+      if (event->stopped()) {
+        if (auto res = actor.stop(event->stop, propagation.state(),
+                                  propagation.stepper(), path);
+            !res.ok()) {
+          return fail(res.error());
+        }
+        break;
+      }
+      surface = event->surface;
     }
 
     return Result<void>::success();

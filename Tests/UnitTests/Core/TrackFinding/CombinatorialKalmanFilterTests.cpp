@@ -538,6 +538,26 @@ struct ParameterlessHoleTrackStateCreator {
   }
 };
 
+BOOST_AUTO_TEST_CASE(PathLimitOfThePropagatorIsIgnored) {
+  // The CKF owns its path limit, so the one of the propagator options leaves
+  // the tracks unchanged
+  Fixture f(0_T);
+
+  TestTrackStateCreator trackStateCreator;
+  trackStateCreator.container = &f.sourceLinks;
+  const auto reference = findTracks(f, trackStateCreator);
+
+  auto options = f.makeCkfOptions();
+  options.propagatorPlainOptions.pathLimit = 1_mm;
+  trackStateCreator.connect(options.extensions.createTrackStates);
+  TrackContainer tc{VectorTrackContainer{}, VectorMultiTrajectory{}};
+  for (const auto& startParameters : f.startParameters) {
+    auto res = f.ckf.findTracks(startParameters, options, tc);
+    BOOST_REQUIRE(res.ok());
+  }
+  checkSameTracks(reference, tc);
+}
+
 BOOST_AUTO_TEST_CASE(UnsupportedTrackStateFails) {
   Fixture f(0_T);
 
