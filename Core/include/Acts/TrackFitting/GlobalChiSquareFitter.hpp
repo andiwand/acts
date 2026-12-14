@@ -22,9 +22,8 @@
 #include "Acts/Geometry/TrackingVolume.hpp"
 #include "Acts/MagneticField/MagneticFieldContext.hpp"
 #include "Acts/Material/Interactions.hpp"
-#include "Acts/Propagator/ActorList.hpp"
-#include "Acts/Propagator/DefaultActor.hpp"
 #include "Acts/Propagator/DirectNavigator.hpp"
+#include "Acts/Propagator/Propagation.hpp"
 #include "Acts/Propagator/PropagatorOptions.hpp"
 #include "Acts/Propagator/detail/PointwiseMaterialInteraction.hpp"
 #include "Acts/TrackFitting/GlobalChiSquareFitterBackend.hpp"
@@ -956,18 +955,57 @@ class Gx2Fitter {
       ACTS_DEBUG("    The surface contains no measurement/material/hole.");
       return Result<void>::success();
     }
-
-    template <typename propagator_state_t, typename stepper_t,
-              typename navigator_t, typename result_t>
-    bool checkAbort(propagator_state_t& /*state*/, const stepper_t& /*stepper*/,
-                    const navigator_t& /*navigator*/, const result_t& result,
-                    const Logger& /*logger*/) const {
-      if (result.finished) {
-        return true;
-      }
-      return false;
-    }
   };
+
+  /// Propagate through the measurements once and collect the fitter states
+  ///
+  /// The fitter step runs on the start surface, after every step and once
+  /// more if the propagation stops before the fitter is finished.
+  ///
+  /// @param params The start parameters
+  /// @param propagatorOptions The propagation options
+  /// @param actor The fitter step
+  /// @param fittedStates The trajectory that receives the states
+  /// @return The fitter result
+  template <typename propagator_options_t>
+  Result<Gx2FitterResult<traj_t>> runFitterPropagation(
+      const BoundTrackParameters& params,
+      const propagator_options_t& propagatorOptions, const Actor& actor,
+      traj_t* fittedStates) const {
+    Propagation propagation(m_propagator, propagatorOptions);
+    if (auto init = propagation.initialize(params, nullptr); !init.ok()) {
+      ACTS_DEBUG("Propagation initialization failed: " << init.error());
+      return init.error();
+    }
+
+    Gx2FitterResult<traj_t> result;
+    result.fittedStates = fittedStates;
+
+    auto fitterStep = [&]() {
+      return actor.act(propagation.state(), propagation.stepper(),
+                       propagation.navigator(), result, logger());
+    };
+    if (auto res = fitterStep(); !res.ok()) {
+      ACTS_DEBUG("Propagation failed: " << res.error());
+      return res.error();
+    }
+    while (!result.finished) {
+      auto event = propagation.step();
+      if (!event.ok()) {
+        ACTS_DEBUG("Propagation failed: " << event.error());
+        return event.error();
+      }
+      auto res = fitterStep();
+      if (!res.ok()) {
+        ACTS_DEBUG("Propagation failed: " << res.error());
+        return res.error();
+      }
+      if (event->stopped()) {
+        break;
+      }
+    }
+    return result;
+  }
 
  public:
   /// Fit implementation
@@ -1011,13 +1049,11 @@ class Gx2Fitter {
     // option to the Actor.
     const bool multipleScattering = gx2fOptions.multipleScattering;
 
-    // Create the ActorList
     using GX2FActor = Actor;
 
     using GX2FResult = typename GX2FActor::State;
-    using Actors = Acts::ActorList<DefaultActor, GX2FActor>;
 
-    using PropagatorOptions = typename propagator_t::template Options<Actors>;
+    using PropagatorOptions = typename propagator_t::template Options<>;
 
     BoundTrackParameters params = sParameters;
     double chi2sum = 0;
@@ -1066,7 +1102,7 @@ class Gx2Fitter {
         propagatorOptions.navigation.registerMeasurementSurface(*surface);
       }
 
-      auto& gx2fActor = propagatorOptions.actor.template get<GX2FActor>();
+      GX2FActor gx2fActor;
       gx2fActor.inputMeasurements = &inputMeasurements;
       gx2fActor.multipleScattering = false;
       gx2fActor.extensions = gx2fOptions.extensions;
@@ -1075,34 +1111,17 @@ class Gx2Fitter {
       gx2fActor.scatteringMap = &scatteringMap;
       gx2fActor.parametersWithHypothesis = &params;
 
-      auto propagatorState = m_propagator.makeState(propagatorOptions);
-
-      auto propagatorInitResult =
-          m_propagator.initialize(propagatorState, params, nullptr);
-      if (!propagatorInitResult.ok()) {
-        ACTS_DEBUG("Propagation initialization failed: "
-                   << propagatorInitResult.error());
-        return propagatorInitResult.error();
-      }
-
-      auto& r = propagatorState.actor.template get<Gx2FitterResult<traj_t>>();
-      r.fittedStates = &trajectoryTempBackend;
-
       // Clear the track container. It could be more performant to update the
       // existing states, but this needs some more thinking.
       trackContainerTemp.clear();
 
       // Run the fitter
-      auto propagationResult = m_propagator.propagate(propagatorState);
-
+      auto propagationResult = runFitterPropagation(
+          params, propagatorOptions, gx2fActor, &trajectoryTempBackend);
       if (!propagationResult.ok()) {
-        ACTS_DEBUG("Propagation failed: " << propagationResult.error());
         return propagationResult.error();
       }
-
-      // TODO Improve Propagator + Actor [allocate before loop], rewrite
-      // makeMeasurements
-      GX2FResult gx2fResult = std::move(r);
+      GX2FResult gx2fResult = std::move(*propagationResult);
 
       auto track = trackContainerTemp.makeTrack();
       tipIndex = gx2fResult.lastMeasurementIndex;
@@ -1227,7 +1246,7 @@ class Gx2Fitter {
         propagatorOptions.navigation.registerMeasurementSurface(*surface);
       }
 
-      auto& gx2fActor = propagatorOptions.actor.template get<GX2FActor>();
+      GX2FActor gx2fActor;
       gx2fActor.inputMeasurements = &inputMeasurements;
       gx2fActor.multipleScattering = true;
       gx2fActor.extensions = gx2fOptions.extensions;
@@ -1236,34 +1255,17 @@ class Gx2Fitter {
       gx2fActor.scatteringMap = &scatteringMap;
       gx2fActor.parametersWithHypothesis = &params;
 
-      auto propagatorState = m_propagator.makeState(propagatorOptions);
-
-      auto propagatorInitResult =
-          m_propagator.initialize(propagatorState, params, nullptr);
-      if (!propagatorInitResult.ok()) {
-        ACTS_DEBUG("Propagation initialization failed: "
-                   << propagatorInitResult.error());
-        return propagatorInitResult.error();
-      }
-
-      auto& r = propagatorState.actor.template get<Gx2FitterResult<traj_t>>();
-      r.fittedStates = &trajectoryTempBackend;
-
       // Clear the track container. It could be more performant to update the
       // existing states, but this needs some more thinking.
       trackContainerTemp.clear();
 
       // Run the fitter
-      auto propagationResult = m_propagator.propagate(propagatorState);
-
+      auto propagationResult = runFitterPropagation(
+          params, propagatorOptions, gx2fActor, &trajectoryTempBackend);
       if (!propagationResult.ok()) {
-        ACTS_DEBUG("Propagation failed: " << propagationResult.error());
         return propagationResult.error();
       }
-
-      // TODO Improve Propagator + Actor [allocate before loop], rewrite
-      // makeMeasurements
-      GX2FResult gx2fResult = std::move(r);
+      GX2FResult gx2fResult = std::move(*propagationResult);
 
       auto track = trackContainerTemp.makeTrack();
       tipIndex = gx2fResult.lastMeasurementIndex;
@@ -1374,7 +1376,7 @@ class Gx2Fitter {
         propagatorOptions.navigation.registerMeasurementSurface(*surface);
       }
 
-      auto& gx2fActor = propagatorOptions.actor.template get<GX2FActor>();
+      GX2FActor gx2fActor;
       gx2fActor.inputMeasurements = &inputMeasurements;
       gx2fActor.multipleScattering = multipleScattering;
       gx2fActor.extensions = gx2fOptions.extensions;
@@ -1383,28 +1385,14 @@ class Gx2Fitter {
       gx2fActor.scatteringMap = &scatteringMap;
       gx2fActor.parametersWithHypothesis = &params;
 
-      auto propagatorState = m_propagator.makeState(propagatorOptions);
-
-      auto propagatorInitResult =
-          m_propagator.initialize(propagatorState, params, nullptr);
-      if (!propagatorInitResult.ok()) {
-        ACTS_DEBUG("Propagation initialization failed: "
-                   << propagatorInitResult.error());
-        return propagatorInitResult.error();
-      }
-
-      auto& r = propagatorState.actor.template get<Gx2FitterResult<traj_t>>();
-      r.fittedStates = &trackContainer.trackStateContainer();
-
       // Run the fitter
-      auto propagationResult = m_propagator.propagate(propagatorState);
-
+      auto propagationResult =
+          runFitterPropagation(params, propagatorOptions, gx2fActor,
+                               &trackContainer.trackStateContainer());
       if (!propagationResult.ok()) {
-        ACTS_DEBUG("Propagation failed: " << propagationResult.error());
         return propagationResult.error();
       }
-
-      GX2FResult gx2fResult = std::move(r);
+      GX2FResult gx2fResult = std::move(*propagationResult);
 
       if (tipIndex != gx2fResult.lastMeasurementIndex) {
         ACTS_INFO("Final fit used unreachable measurements.");
