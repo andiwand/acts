@@ -357,11 +357,9 @@ struct GsfActor {
     return Result<void>::success();
   }
 
-  template <typename propagator_state_t, typename stepper_t,
-            typename navigator_t>
-  bool checkAbort(propagator_state_t& /*state*/, const stepper_t& /*stepper*/,
-                  const navigator_t& /*navigator*/, const State& result,
-                  const Logger& /*logger*/) const {
+  /// @param result The result state
+  /// @return Whether all measurements are found, which ends the propagation
+  bool allMeasurementsFound(const State& result) const {
     if (m_cfg.numberMeasurements &&
         result.measurementStates == m_cfg.numberMeasurements) {
       ACTS_VERBOSE("Stop navigation because all measurements are found");
