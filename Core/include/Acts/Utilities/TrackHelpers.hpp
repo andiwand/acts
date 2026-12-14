@@ -20,6 +20,7 @@
 #include "Acts/EventData/TrackStateType.hpp"
 #include "Acts/EventData/TransformationHelpers.hpp"
 #include "Acts/Geometry/GeometryContext.hpp"
+#include "Acts/Propagator/Propagation.hpp"
 #include "Acts/Surfaces/BoundaryTolerance.hpp"
 #include "Acts/Surfaces/Surface.hpp"
 #include "Acts/TrackFitting/GainMatrixSmoother.hpp"
@@ -361,6 +362,73 @@ Result<void> extrapolateTrackToReferenceSurface(
 
   auto propagateResult =
       propagator.propagate(parameters, referenceSurface, options);
+
+  if (!propagateResult.ok()) {
+    ACTS_DEBUG("failed to extrapolate track: " << propagateResult.error());
+    return propagateResult.error();
+  }
+
+  track.setReferenceSurface(referenceSurface.getSharedPtr());
+  track.parameters() = propagateResult->endParameters.value().parameters();
+  track.covariance() =
+      propagateResult->endParameters.value().covariance().value();
+
+  return Result<void>::success();
+}
+
+/// @brief Extrapolate a track to a reference surface and observe every step
+///
+/// @tparam track_proxy_t The track proxy type
+/// @tparam propagator_t The propagator type
+/// @tparam after_step_t The observer type
+///
+/// @param track The track which is modified in-place
+/// @param referenceSurface The reference surface
+/// @param propagator The propagator
+/// @param options The propagator options
+/// @param afterStep Called as @c Result<void>(Propagation&) before the first
+///        step, after every step and after the stop, e.g. for a material
+///        interaction. Taken by value, so each extrapolation starts from a
+///        copy.
+/// @param strategy The extrapolation strategy
+/// @param logger The logger
+///
+/// @return The result of the extrapolation
+template <TrackProxyConcept track_proxy_t, typename propagator_t,
+          typename after_step_t>
+Result<void> extrapolateTrackToReferenceSurface(
+    track_proxy_t &track, const Surface &referenceSurface,
+    const propagator_t &propagator,
+    typename Propagation<typename propagator_t::Stepper,
+                         typename propagator_t::Navigator>::Options options,
+    after_step_t afterStep, TrackExtrapolationStrategy strategy,
+    const Logger &logger = *getDefaultLogger("TrackExtrapolation",
+                                             Logging::INFO)) {
+  auto findResult = findTrackStateForExtrapolation(
+      options.geoContext, track, referenceSurface, strategy, logger);
+
+  if (!findResult.ok()) {
+    ACTS_DEBUG("failed to find track state for extrapolation");
+    return findResult.error();
+  }
+
+  auto &[trackState, distance] = *findResult;
+
+  options.direction = Direction::fromScalarZeroAsPositive(distance);
+
+  BoundTrackParameters parameters = track.createParametersFromState(trackState);
+  ACTS_VERBOSE("extrapolating track to reference surface at distance "
+               << distance << " with direction " << options.direction
+               << " with starting parameters " << parameters);
+
+  Propagation propagation(propagator, options);
+  auto propagateResult = [&]() {
+    if (auto init = propagation.initialize(parameters, &referenceSurface);
+        !init.ok()) {
+      return Result<typename decltype(propagation)::ResultType>(init.error());
+    }
+    return propagation.run(afterStep);
+  }();
 
   if (!propagateResult.ok()) {
     ACTS_DEBUG("failed to extrapolate track: " << propagateResult.error());
