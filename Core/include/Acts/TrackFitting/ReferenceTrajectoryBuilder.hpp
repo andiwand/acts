@@ -17,9 +17,8 @@
 #include "Acts/EventData/detail/CorrectedTransformationFreeToBound.hpp"
 #include "Acts/Geometry/GeometryContext.hpp"
 #include "Acts/MagneticField/MagneticFieldContext.hpp"
-#include "Acts/Propagator/ActorList.hpp"
-#include "Acts/Propagator/DefaultActor.hpp"
 #include "Acts/Propagator/DirectNavigator.hpp"
+#include "Acts/Propagator/Propagation.hpp"
 #include "Acts/Propagator/PropagatorOptions.hpp"
 #include "Acts/Propagator/detail/AbortConditions.hpp"
 #include "Acts/Propagator/detail/LoopProtection.hpp"
@@ -30,6 +29,7 @@
 
 #include <limits>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace Acts::Experimental {
@@ -257,14 +257,6 @@ class ReferenceTrajectoryBuilder {
       }
 
       return Result<void>::success();
-    }
-
-    template <typename propagator_state_t, typename stepper_t,
-              typename navigator_t>
-    bool checkAbort(propagator_state_t& /*state*/, const stepper_t& /*stepper*/,
-                    const navigator_t& /*navigator*/, const State& result,
-                    const Logger& /*logger*/) const {
-      return result.finished;
     }
 
     template <typename propagator_state_t, typename stepper_t,
@@ -575,8 +567,7 @@ class ReferenceTrajectoryBuilder {
   auto makePropagatorOptions(const Options& actorOptions,
                              const std::vector<const Surface*>* sSequence,
                              const Surface* targetSurface) const {
-    using Actors = ActorList<DefaultActor, Actor>;
-    using PropagatorOptions = typename propagator_t::template Options<Actors>;
+    using PropagatorOptions = typename propagator_t::template Options<>;
 
     PropagatorOptions propagatorOptions(actorOptions.geoContext,
                                         actorOptions.magFieldContext);
@@ -595,41 +586,59 @@ class ReferenceTrajectoryBuilder {
       propagatorOptions.navigation.surfaceSequence = *sSequence;
     }
 
-    auto& actor = propagatorOptions.actor.template get<Actor>();
+    Actor actor;
     actor.targetSurface = targetSurface;
     actor.multipleScattering = actorOptions.multipleScattering;
     actor.energyLoss = actorOptions.energyLoss;
     actor.freeToBoundCorrection = actorOptions.freeToBoundCorrection;
     actor.actorLogger = m_actorLogger.get();
 
-    return propagatorOptions;
+    return std::pair{std::move(propagatorOptions), std::move(actor)};
   }
 
   template <typename propagator_options_t,
             TrackContainerFrontend track_container_t>
   auto buildImpl(const BoundTrackParameters& sParameters,
-                 const propagator_options_t& propagatorOptions,
+                 const std::pair<propagator_options_t, Actor>& setup,
                  const Surface* targetSurface,
                  track_container_t& trackContainer) const
       -> Result<typename track_container_t::TrackProxy> {
-    auto propagatorState = m_propagator.makeState(propagatorOptions);
+    const auto& [propagatorOptions, actor] = setup;
 
-    auto propagatorInitResult =
-        m_propagator.initialize(propagatorState, sParameters, targetSurface);
-    if (!propagatorInitResult.ok()) {
-      ACTS_DEBUG("Propagation initialization failed: "
-                 << propagatorInitResult.error());
-      return propagatorInitResult.error();
+    Propagation propagation(m_propagator, propagatorOptions);
+    if (auto init = propagation.initialize(sParameters, targetSurface);
+        !init.ok()) {
+      ACTS_DEBUG("Propagation initialization failed: " << init.error());
+      return init.error();
     }
 
-    auto& actorResult = propagatorState.actor.template get<ResultType>();
+    ResultType actorResult;
     actorResult.trajectory = &trackContainer.trackStateContainer();
 
-    auto result = m_propagator.propagate(propagatorState);
-
-    if (!result.ok()) {
-      ACTS_DEBUG("Propagation failed: " << result.error());
-      return result.error();
+    // Record the reference states on the start surface, after every step, and
+    // once more if the propagation stops before the trajectory is finished
+    auto recordStep = [&]() {
+      return actor.act(propagation.state(), propagation.stepper(),
+                       propagation.navigator(), actorResult, logger());
+    };
+    if (auto res = recordStep(); !res.ok()) {
+      ACTS_DEBUG("Propagation failed: " << res.error());
+      return res.error();
+    }
+    while (!actorResult.finished) {
+      auto event = propagation.step();
+      if (!event.ok()) {
+        ACTS_DEBUG("Propagation failed: " << event.error());
+        return event.error();
+      }
+      auto res = recordStep();
+      if (!res.ok()) {
+        ACTS_DEBUG("Propagation failed: " << res.error());
+        return res.error();
+      }
+      if (event->stopped()) {
+        break;
+      }
     }
 
     auto track = trackContainer.makeTrack();
