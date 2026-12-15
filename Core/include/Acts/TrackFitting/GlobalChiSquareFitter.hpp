@@ -519,6 +519,10 @@ class Gx2Fitter {
 
   const Logger& logger() const { return *m_logger; }
 
+  /// The propagation that the caller of the actor drives
+  using Propagation = Acts::Propagation<typename propagator_t::Stepper,
+                                        typename propagator_t::Navigator>;
+
   /// @brief Propagator Actor plugin for the GX2F
   ///
   /// @tparam parameters_t The type of parameters used for "local" parameters.
@@ -591,24 +595,17 @@ class Gx2Fitter {
 
     /// @brief Handle a surface that the propagation reached
     ///
-    /// @tparam propagator_state_t is the type of Propagator state
-    /// @tparam stepper_t Type of the stepper
-    /// @tparam navigator_t Type of the navigator
-    ///
     /// @param surface The surface
-    /// @param state is the mutable propagator state object
-    /// @param stepper The stepper in use
-    /// @param navigator The navigator in use
+    /// @param propagation The propagation, which is on the surface
     /// @param result is the mutable result state object
     /// @return Failure of the material or measurement handling
-    template <typename propagator_state_t, typename stepper_t,
-              typename navigator_t>
-    Result<void> handleSurface(const Surface& surface,
-                               propagator_state_t& state,
-                               const stepper_t& stepper,
-                               const navigator_t& navigator,
+    Result<void> handleSurface(const Surface& surface, Propagation& propagation,
                                State& result) const {
       assert(result.fittedStates && "No MultiTrajectory set");
+
+      auto& state = propagation.state();
+      const auto& stepper = propagation.stepper();
+      const auto& navigator = propagation.navigator();
 
       ++result.surfaceCount;
       const GeometryIdentifier geoId = surface.geometryId();
@@ -982,30 +979,27 @@ class Gx2Fitter {
 
     // Handle the start surface and every surface after it, until all
     // measurements are found or the propagation stops
-    const Surface* surface = propagation.currentSurface();
-    while (true) {
-      if (surface != nullptr) {
-        if (auto res = actor.handleSurface(*surface, propagation.state(),
-                                           propagation.stepper(),
-                                           propagation.navigator(), result);
-            !res.ok()) {
-          ACTS_DEBUG("Propagation failed: " << res.error());
-          return res.error();
-        }
+    auto handleSurface = [&](const Surface& surface) -> Result<void> {
+      auto res = actor.handleSurface(surface, propagation, result);
+      if (!res.ok()) {
+        ACTS_DEBUG("Surface handling failed: " << res.error());
       }
-      if (actor.allMeasurementsFound(result)) {
-        ACTS_DEBUG("All measurements have been found.");
-        break;
-      }
-      auto advanced = propagation.advanceToNextSurface();
-      if (!advanced.ok()) {
-        ACTS_DEBUG("Propagation failed: " << advanced.error());
-        return advanced.error();
+      return res;
+    };
+    if (auto res = handleSurface(params.referenceSurface()); !res.ok()) {
+      return res.error();
+    }
+    while (!actor.allMeasurementsFound(result)) {
+      if (auto res = propagation.advanceToNextSurface(); !res.ok()) {
+        ACTS_DEBUG("Propagation failed: " << res.error());
+        return res.error();
       }
       if (propagation.stopReason().has_value()) {
         break;
       }
-      surface = propagation.currentSurface();
+      if (auto res = handleSurface(*propagation.currentSurface()); !res.ok()) {
+        return res.error();
+      }
     }
     actor.finish(result);
     return result;
