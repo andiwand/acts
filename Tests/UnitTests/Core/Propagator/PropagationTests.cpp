@@ -26,6 +26,7 @@
 #include "ActsTests/CommonHelpers/CylindricalTrackingGeometry.hpp"
 
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <utility>
@@ -326,6 +327,79 @@ BOOST_AUTO_TEST_CASE(PropagationCallerBreak) {
   BOOST_REQUIRE(propagation.advanceToNextSurface().ok());
   BOOST_REQUIRE(!propagation.stopReason().has_value());
   BOOST_CHECK_NE(propagation.currentSurface(), &first);
+}
+
+BOOST_AUTO_TEST_CASE(PropagationReuse) {
+  const auto propagator = makePropagator();
+  const auto first = makeStart(0.3, 1.2, 1_GeV, 1);
+  const auto second = makeStart(-1.4, 2.0, 0.5_GeV, -1);
+  const auto target =
+      Surface::makeShared<CylinderSurface>(Transform3::Identity(), 100_mm, 2_m);
+
+  auto follow = [&](auto& propagation) {
+    std::vector<std::pair<const Surface*, Vector3>> visits;
+    while (true) {
+      BOOST_REQUIRE(propagation.advanceToNextSurface().ok());
+      if (propagation.stopReason().has_value()) {
+        return visits;
+      }
+      visits.emplace_back(propagation.currentSurface(), propagation.position());
+    }
+  };
+
+  // A propagation that stopped starts again like a new one
+  Propagation reused(propagator, TestPropagator::Options<>(gctx, mctx));
+  BOOST_REQUIRE(reused.initialize(first, target.get()).ok());
+  follow(reused);
+  BOOST_CHECK(reused.stopReason() == PropagationStop::target);
+  BOOST_REQUIRE(reused.initialize(second).ok());
+  const auto reusedVisits = follow(reused);
+
+  Propagation fresh(propagator, TestPropagator::Options<>(gctx, mctx));
+  BOOST_REQUIRE(fresh.initialize(second).ok());
+  BOOST_CHECK(reusedVisits == follow(fresh));
+  BOOST_CHECK(reused.stopReason() == fresh.stopReason());
+  BOOST_CHECK_EQUAL(reused.state().pathLength, fresh.state().pathLength);
+
+  // A failed start does not keep the stop of the previous propagation
+  BOOST_REQUIRE(reused.stopReason().has_value());
+  const auto outside = BoundTrackParameters::createCurvilinear(
+      Vector4(100_m, 0, 0, 0), 0.3, 1.2, 1 / 1_GeV, std::nullopt,
+      ParticleHypothesis::pion());
+  BOOST_REQUIRE(!reused.initialize(outside).ok());
+  BOOST_CHECK(!reused.stopReason().has_value());
+}
+
+BOOST_AUTO_TEST_CASE(PropagationRunObserves) {
+  const auto propagator = makePropagator();
+  const auto start = makeStart(0.3, 1.2, 1_GeV, 1);
+  const TestPropagator::Options<> options(gctx, mctx);
+
+  const auto expected = runStepLoop(propagator, start, nullptr, {});
+  BOOST_REQUIRE(expected.result.ok());
+
+  Propagation propagation(propagator, options);
+  BOOST_REQUIRE(propagation.initialize(start).ok());
+  std::size_t calls = 0;
+  std::size_t stoppedCalls = 0;
+  const auto result = propagation.run([&](auto& p) {
+    ++calls;
+    stoppedCalls += p.stopReason().has_value() ? 1 : 0;
+    return Result<void>::success();
+  });
+  BOOST_REQUIRE(result.ok());
+  // Before the first step, after every step and after the stop
+  BOOST_CHECK_EQUAL(calls, expected.records.size() + 2);
+  BOOST_CHECK_EQUAL(stoppedCalls, 1u);
+  BOOST_CHECK_EQUAL(result->pathLength, expected.result->pathLength);
+
+  // A failing observer ends the run
+  BOOST_REQUIRE(propagation.initialize(start).ok());
+  const auto failed = propagation.run([](auto& /*p*/) {
+    return Result<void>::failure(PropagatorError::Failure);
+  });
+  BOOST_REQUIRE(!failed.ok());
+  BOOST_CHECK(failed.error() == PropagatorError::Failure);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

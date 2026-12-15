@@ -57,7 +57,7 @@ while (!done) {
 auto result = propagation.finalize();
 ```
 
-A caller can end the loop at any time, for example once it found all measurements. `stopReason()` is then empty. The reference surface of the start parameters is the first current surface. Observers that only look at the state, such as {struct}`Acts::MaterialInteractor`, run with `run(observer)`. It calls the observer before the first step, after every step and after the stop.
+A caller can end the loop at any time, for example once it found all measurements. `stopReason()` is then empty. The first surface to act on is the reference surface of the start parameters, which you already have. Observers that only look at the state, such as {struct}`Acts::MaterialInteractor`, run with `run(observer)`. It calls the observer before the first step, after every step and after the stop.
 
 The actor interface of earlier versions, with `act()` and `checkAbort()` hooked into `propagate(...)` through `Options<actor_t>`, still works. The composite {struct}`Acts::ActorList` is deprecated.
 

@@ -217,7 +217,8 @@ CombinatorialKalmanFilterResult {
 /// The Sequencer has to be part of the Navigator of the Propagator in order to
 /// initialize and provide the measurement surfaces.
 ///
-/// The Actor is part of the Propagation call and does the Kalman update.
+/// The finder advances the propagation from surface to surface, and the Actor
+/// does the Kalman update on each one.
 /// Updater and Calibrator are given to the Actor for further use:
 /// - The Updater is the implemented kalman updater formalism, it
 ///   runs via a visitor pattern through the measurements.
@@ -267,7 +268,7 @@ class CombinatorialKalmanFilter {
   using Propagation = Acts::Propagation<typename propagator_t::Stepper,
                                         typename propagator_t::Navigator>;
 
-  /// @brief Propagator Actor plugin for the CombinatorialKalmanFilter
+  /// @brief Kalman update on the surfaces of the propagation
   ///
   /// The CombinatorialKalmanFilter Actor does not rely on the measurements to
   /// be sorted along the track.

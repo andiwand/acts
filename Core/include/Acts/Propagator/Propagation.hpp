@@ -89,6 +89,7 @@ class Propagation {
   Result<void> initialize(const BoundParameters& start,
                           const Surface* target = nullptr) {
     m_target = target;
+    m_state.actor.stopReason.reset();
     if (auto init = m_propagator->initialize(m_state, start, target);
         !init.ok()) {
       return init.error();
@@ -181,7 +182,8 @@ class Propagation {
   /// @return The propagation state
   const State& state() const { return m_state; }
 
-  /// The start surface after @ref initialize. After a stop it is still the
+  /// The start surface after @ref initialize, except with the
+  /// @c VoidNavigator, which starts on no surface. After a stop it is still the
   /// surface of the last step, if any, e.g. the target surface.
   ///
   /// @return The surface the navigator is on, or nullptr

@@ -523,7 +523,7 @@ class Gx2Fitter {
   using Propagation = Acts::Propagation<typename propagator_t::Stepper,
                                         typename propagator_t::Navigator>;
 
-  /// @brief Propagator Actor plugin for the GX2F
+  /// @brief Surface handling of the GX2F
   ///
   /// @tparam parameters_t The type of parameters used for "local" parameters.
   /// @tparam calibrator_t The type of calibrator
