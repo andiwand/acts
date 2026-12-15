@@ -192,31 +192,33 @@ struct GaussianSumFitter {
 
   /// Run the GSF on the start surface and on every surface after it, until
   /// all measurements are found or the propagation stops
+  ///
+  /// @param startSurface The reference surface of the start parameters
+  /// @param propagation The initialized propagation
+  /// @param actor The GSF actor
+  /// @param result The mutable result of the pass
+  /// @return Failure of the propagation or the filter
   template <typename propagation_t>
-  Result<void> runPass(propagation_t& propagation, const GsfActor& actor,
+  Result<void> runPass(const Surface& startSurface, propagation_t& propagation,
+                       const GsfActor& actor,
                        typename GsfActor::State& result) const {
-    bool onSurface = propagation.currentSurface() != nullptr;
-    while (true) {
-      if (onSurface) {
-        if (auto res = actor.act(propagation.state(), propagation.stepper(),
-                                 propagation.navigator(), result,
-                                 propagation.logger());
-            !res.ok()) {
-          return res.error();
-        }
-      }
-      if (actor.allMeasurementsFound(result)) {
-        return Result<void>::success();
-      }
-      auto advanced = propagation.advanceToNextSurface();
-      if (!advanced.ok()) {
-        return advanced.error();
+    if (auto res = actor.filter(startSurface, propagation, result); !res.ok()) {
+      return res.error();
+    }
+    while (!actor.allMeasurementsFound(result)) {
+      if (auto res = propagation.advanceToNextSurface(); !res.ok()) {
+        return res.error();
       }
       if (propagation.stopReason().has_value()) {
-        return Result<void>::success();
+        break;
       }
-      onSurface = true;
+      if (auto res =
+              actor.filter(*propagation.currentSurface(), propagation, result);
+          !res.ok()) {
+        return res.error();
+      }
     }
+    return Result<void>::success();
   }
 
   /// The generic implementation of the fit function.
@@ -333,7 +335,8 @@ struct GaussianSumFitter {
       GsfResult r;
       r.fittedStates = &trackContainer.trackStateContainer();
 
-      if (auto propagationResult = runPass(propagation, actor, r);
+      if (auto propagationResult =
+              runPass(params->referenceSurface(), propagation, actor, r);
           !propagationResult.ok()) {
         return propagationResult.error();
       }
@@ -426,7 +429,8 @@ struct GaussianSumFitter {
       r.measurementStates++;
       r.processedStates++;
 
-      if (auto propagationResult = runPass(propagation, actor, r);
+      if (auto propagationResult =
+              runPass(inflatedParams.referenceSurface(), propagation, actor, r);
           !propagationResult.ok()) {
         return propagationResult.error();
       }
