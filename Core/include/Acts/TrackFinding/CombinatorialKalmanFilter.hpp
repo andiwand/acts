@@ -263,6 +263,10 @@ class CombinatorialKalmanFilter {
 
   const Logger& logger() const { return *m_logger; }
 
+  /// The propagation that the caller of the actor drives
+  using Propagation = Acts::Propagation<typename propagator_t::Stepper,
+                                        typename propagator_t::Navigator>;
+
   /// @brief Propagator Actor plugin for the CombinatorialKalmanFilter
   ///
   /// The CombinatorialKalmanFilter Actor does not rely on the measurements to
@@ -367,20 +371,16 @@ class CombinatorialKalmanFilter {
     /// Binds the parameters of the current branch to the target surface if the
     /// propagation stopped there, and keeps the track.
     ///
-    /// @tparam propagator_state_t Type of the Propagator state
-    /// @tparam stepper_t Type of the stepper
-    ///
-    /// @param stop Why the propagation stopped
-    /// @param state is the mutable propagator state object
-    /// @param stepper is the stepper in use
+    /// @param propagation The stopped propagation
     /// @param result is the mutable result state object
     /// @return Failure of the transport to the target surface
-    template <typename propagator_state_t, typename stepper_t>
-    Result<void> stop(PropagationStop stop, propagator_state_t& state,
-                      const stepper_t& stepper, State& result) const {
-      ACTS_VERBOSE("Propagation stopped: " << stop);
+    Result<void> stop(Propagation& propagation, State& result) const {
+      auto& state = propagation.state();
+      const auto& stepper = propagation.stepper();
 
-      if (stop == PropagationStop::target) {
+      ACTS_VERBOSE("Propagation stopped: " << *propagation.stopReason());
+
+      if (propagation.stopReason() == PropagationStop::target) {
         // Bind the parameter to the target surface
         auto transportRes =
             stepper.transportToBound(state.stepping, *targetSurface);
@@ -436,21 +436,17 @@ class CombinatorialKalmanFilter {
     /// - store selected track states in multiTrajectory
     /// - update propagator state to the (last) selected track state
     ///
-    /// @tparam propagator_state_t Type of the Propagator state
-    /// @tparam stepper_t Type of the stepper
-    /// @tparam navigator_t Type of the navigator
-    ///
     /// @param surface The surface where the update happens
-    /// @param state The mutable propagator state object
-    /// @param stepper The stepper in use
-    /// @param navigator The navigator in use
+    /// @param propagation The propagation, which is on the surface
     /// @param result The mutable result state object
-    template <typename propagator_state_t, typename stepper_t,
-              typename navigator_t>
-    Result<void> filter(const Surface& surface, propagator_state_t& state,
-                        const stepper_t& stepper, const navigator_t& navigator,
+    /// @return Failure of the update
+    Result<void> filter(const Surface& surface, Propagation& propagation,
                         State& result) const {
       using PM = TrackStatePropMask;
+
+      auto& state = propagation.state();
+      const auto& stepper = propagation.stepper();
+      const auto& navigator = propagation.navigator();
 
       const bool isSensitive = surface.isSensitive();
       const bool hasMaterial = surface.hasMaterial();
@@ -803,27 +799,32 @@ class CombinatorialKalmanFilter {
 
     /// Apply the material effects of leaving the start surface if the filter
     /// step on it is skipped
-    template <typename propagator_state_t, typename stepper_t,
-              typename navigator_t>
-    Result<void> leaveStartSurface(propagator_state_t& state,
-                                   const stepper_t& stepper,
-                                   const navigator_t& navigator,
+    ///
+    /// @param surface The start surface
+    /// @param propagation The propagation, which is on the start surface
+    /// @param result The mutable result state object
+    /// @return Failure of the material interaction
+    Result<void> leaveStartSurface(const Surface& surface,
+                                   Propagation& propagation,
                                    State& result) const {
-      const Surface* surface = navigator.currentSurface(state.navigation);
-      if (surface == nullptr || !surface->hasMaterial()) {
+      if (!surface.hasMaterial()) {
         return Result<void>::success();
       }
+
+      auto& state = propagation.state();
+      const auto& stepper = propagation.stepper();
+      const auto& navigator = propagation.navigator();
 
       const MaterialUpdateMode updateMode = detail::determineMaterialUpdateMode(
           state, navigator, MaterialUpdateMode::PostUpdate);
       if constexpr (IsMultiStepper) {
         // The previous pass applied the full bremsstrahlung of this surface
         if (!result.continuesBranch) {
-          return detail::Gsf::applyMultipleScattering(state, stepper, *surface,
+          return detail::Gsf::applyMultipleScattering(state, stepper, surface,
                                                       updateMode, logger());
         }
       }
-      return performMaterialInteraction(state, stepper, *surface, updateMode,
+      return performMaterialInteraction(state, stepper, surface, updateMode,
                                         result);
     }
 
@@ -1136,9 +1137,6 @@ class CombinatorialKalmanFilter {
   }
 
  private:
-  using Propagation = Acts::Propagation<typename propagator_t::Stepper,
-                                        typename propagator_t::Navigator>;
-
   /// A propagation that follows several paths in turn
   struct PathPropagation {
     /// The propagation, initialized again for each path
@@ -1262,50 +1260,43 @@ class CombinatorialKalmanFilter {
       return error;
     };
 
+    auto filter = [&](const Surface& surface) -> Result<void> {
+      ACTS_VERBOSE("Perform filter step");
+      auto res = actor.filter(surface, propagation, path);
+      if (!res.ok()) {
+        ACTS_DEBUG("Error in filter: " << res.error().message());
+      }
+      return res;
+    };
+
     // A continued branch was filtered on its start surface by the previous
     // path, so the path only leaves it
-    const Surface* surface = propagation.currentSurface();
+    const Surface& startSurface = parameters.referenceSurface();
     if (path.continuesBranch || actor.skipPrePropagationUpdate) {
       ACTS_VERBOSE("Skip the filter step on the start surface");
-      if (auto res = actor.leaveStartSurface(propagation.state(),
-                                             propagation.stepper(),
-                                             propagation.navigator(), path);
+      if (auto res = actor.leaveStartSurface(startSurface, propagation, path);
           !res.ok()) {
         return fail(res.error());
       }
-      surface = nullptr;
+    } else if (auto res = filter(startSurface); !res.ok()) {
+      return fail(res.error());
     }
 
     // Filter on every surface until the branch stopper or the propagation
     // ends the path
-    while (true) {
-      if (surface != nullptr) {
-        ACTS_VERBOSE("Perform filter step");
-        if (auto res = actor.filter(*surface, propagation.state(),
-                                    propagation.stepper(),
-                                    propagation.navigator(), path);
-            !res.ok()) {
-          ACTS_DEBUG("Error in filter: " << res.error().message());
-          return fail(res.error());
-        }
-        if (path.finished) {
-          break;
-        }
-      }
-      auto advanced = propagation.advanceToNextSurface();
-      if (!advanced.ok()) {
-        return fail(advanced.error());
+    while (!path.finished) {
+      if (auto res = propagation.advanceToNextSurface(); !res.ok()) {
+        return fail(res.error());
       }
       if (propagation.stopReason().has_value()) {
-        if (auto res =
-                actor.stop(*propagation.stopReason(), propagation.state(),
-                           propagation.stepper(), path);
-            !res.ok()) {
+        if (auto res = actor.stop(propagation, path); !res.ok()) {
           return fail(res.error());
         }
         break;
       }
-      surface = propagation.currentSurface();
+      if (auto res = filter(*propagation.currentSurface()); !res.ok()) {
+        return fail(res.error());
+      }
     }
 
     return Result<void>::success();
