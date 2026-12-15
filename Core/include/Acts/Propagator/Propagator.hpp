@@ -342,7 +342,7 @@ class Propagator final
 
   /// Ask the navigator for targets until the stepper can reach one.
   template <typename propagator_state_t>
-  ACTS_ALWAYS_INLINE Result<NavigationTarget> getNextTarget(
+  ACTS_ALWAYS_INLINE inline Result<NavigationTarget> getNextTarget(
       propagator_state_t& state) const;
 
   /// @brief Choose the target of the next step
@@ -356,7 +356,8 @@ class Propagator final
   /// @return Failure if no target can be found or the step count limit is
   ///         reached
   template <typename propagator_state_t>
-  ACTS_ALWAYS_INLINE Result<void> prepareStep(propagator_state_t& state) const;
+  ACTS_ALWAYS_INLINE inline Result<void> prepareStep(
+      propagator_state_t& state) const;
 
   /// @brief Perform one step towards the target of @ref prepareStep
   ///
@@ -367,7 +368,8 @@ class Propagator final
   /// @param [in,out] state The propagator state
   /// @return Failure if the step or the surface status update fails
   template <typename propagator_state_t>
-  ACTS_ALWAYS_INLINE Result<void> performStep(propagator_state_t& state) const;
+  ACTS_ALWAYS_INLINE inline Result<void> performStep(
+      propagator_state_t& state) const;
 
   /// Implementation of propagation algorithm
   Stepper m_stepper;
