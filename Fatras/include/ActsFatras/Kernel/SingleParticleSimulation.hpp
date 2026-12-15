@@ -103,11 +103,10 @@ struct SingleParticleSimulation {
 
     // The particle is simulated after every step, until it is not alive
     while (result.isAlive) {
-      auto event = propagation.step();
-      if (!event.ok()) {
-        return event.error();
+      if (auto advanced = propagation.advance(); !advanced.ok()) {
+        return advanced.error();
       }
-      if (event->stopped()) {
+      if (propagation.stopReason().has_value()) {
         simulator.finish(state, stepper, navigator, result);
         break;
       }

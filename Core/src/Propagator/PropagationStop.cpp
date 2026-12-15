@@ -6,14 +6,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-#include "Acts/Propagator/PropagationEvent.hpp"
+#include "Acts/Propagator/PropagationStop.hpp"
 
 namespace Acts {
 
 std::ostream& operator<<(std::ostream& os, PropagationStop stop) {
   switch (stop) {
-    case PropagationStop::none:
-      return os << "none";
     case PropagationStop::endOfWorld:
       return os << "end of world";
     case PropagationStop::volumeConstraint:

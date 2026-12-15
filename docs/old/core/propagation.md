@@ -37,24 +37,27 @@ The propagator also contains a loop-protection mechanism. It estimates a circle 
 
 To propagate to the end, call `propagate(...)` with the initial track parameters, optionally a target surface, and the options. The result is an instance of {class}`Acts::Result`. It contains the actual result, or an error code in case something went wrong.
 
-To act during the propagation, drive an {class}`Acts::Propagation` yourself. Each `step()` performs one step and reports the surface it reached and whether the propagation stopped. The stop is reported one call after the step that caused it, so the caller acts on every step first. `advance()` steps to the next surface or the stop:
+To act during the propagation, drive an {class}`Acts::Propagation` yourself. You own the loop, and the propagation holds the state. `advance()` performs one step, `advanceToNextSurface()` steps until a surface is reached. Both only return errors. Afterwards `stopReason()` says whether and why the propagation stopped, and `currentSurface()` is the surface it is on. A stop is found one call after the step that caused it, so you act on every surface first, including the target:
 
 ```cpp
 Acts::Propagation propagation(propagator, options);
-propagation.initialize(start, &target).value();
-while (true) {
-  auto event = propagation.step().value();
-  if (event.surface != nullptr) {
-    // act on the surface
+if (auto res = propagation.initialize(start, &target); !res.ok()) {
+  return res.error();
+}
+// act on the start surface
+while (!done) {
+  if (auto res = propagation.advanceToNextSurface(); !res.ok()) {
+    return res.error();
   }
-  if (event.stopped()) {
+  if (propagation.stopReason().has_value()) {
     break;
   }
+  // act on *propagation.currentSurface()
 }
 auto result = propagation.finalize();
 ```
 
-A caller can stop at any time, for example once it found all measurements, and call `finalize()`. Observers that only look at the state, such as {struct}`Acts::MaterialInteractor`, run with `run(observer)`. It calls the observer before the first step, after every step and after the stop.
+A caller can end the loop at any time, for example once it found all measurements. `stopReason()` is then empty. The reference surface of the start parameters is the first current surface. Observers that only look at the state, such as {struct}`Acts::MaterialInteractor`, run with `run(observer)`. It calls the observer before the first step, after every step and after the stop.
 
 The actor interface of earlier versions, with `act()` and `checkAbort()` hooked into `propagate(...)` through `Options<actor_t>`, still works. The composite {struct}`Acts::ActorList` is deprecated.
 

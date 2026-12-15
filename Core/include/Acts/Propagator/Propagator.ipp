@@ -257,21 +257,22 @@ Result<void> Propagator<S, N>::begin(propagator_state_t& state) const
 {
   state.stage = PropagatorStage::prePropagation;
   state.nextTarget = NavigationTarget::None();
+  state.actor.stopReason.reset();
   return DefaultActor{}.act(state, m_stepper, m_navigator, state.actor,
                             logger());
 }
 
 template <StepperConcept S, NavigatorConcept N>
 template <typename propagator_state_t>
-Result<PropagationEvent> Propagator<S, N>::step(propagator_state_t& state) const
+Result<void> Propagator<S, N>::advance(propagator_state_t& state) const
   requires DefaultActorState<propagator_state_t>
 {
-  const PropagationStop stop = DefaultActor{}.stopCondition(
+  state.actor.stopReason = DefaultActor{}.stopCondition(
       state, m_stepper, m_navigator, state.actor, logger());
-  if (stop != PropagationStop::none) {
-    ACTS_VERBOSE("Propagation stopped: " << stop);
+  if (state.actor.stopReason.has_value()) {
+    ACTS_VERBOSE("Propagation stopped: " << *state.actor.stopReason);
     state.stage = PropagatorStage::postPropagation;
-    return PropagationEvent{.surface = nullptr, .stop = stop};
+    return Result<void>::success();
   }
 
   // The step count of the previous step is closed only now, as in the actor
@@ -283,25 +284,22 @@ Result<PropagationEvent> Propagator<S, N>::step(propagator_state_t& state) const
   if (auto prepared = prepareStep(state); !prepared.ok()) {
     return prepared.error();
   }
-  if (auto stepped = performStep(state); !stepped.ok()) {
-    return stepped.error();
-  }
-
-  return PropagationEvent{
-      .surface = m_navigator.currentSurface(state.navigation),
-      .stop = PropagationStop::none};
+  return performStep(state);
 }
 
 template <StepperConcept S, NavigatorConcept N>
 template <typename propagator_state_t>
-Result<PropagationEvent> Propagator<S, N>::advance(
+Result<void> Propagator<S, N>::advanceToNextSurface(
     propagator_state_t& state) const
   requires DefaultActorState<propagator_state_t>
 {
   while (true) {
-    Result<PropagationEvent> event = step(state);
-    if (!event.ok() || event->stopped() || event->surface != nullptr) {
-      return event;
+    if (auto res = advance(state); !res.ok()) {
+      return res.error();
+    }
+    if (state.actor.stopReason.has_value() ||
+        m_navigator.currentSurface(state.navigation) != nullptr) {
+      return Result<void>::success();
     }
   }
 }

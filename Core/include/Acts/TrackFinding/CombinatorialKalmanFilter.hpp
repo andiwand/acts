@@ -1292,19 +1292,20 @@ class CombinatorialKalmanFilter {
           break;
         }
       }
-      auto event = propagation.advance();
-      if (!event.ok()) {
-        return fail(event.error());
+      auto advanced = propagation.advanceToNextSurface();
+      if (!advanced.ok()) {
+        return fail(advanced.error());
       }
-      if (event->stopped()) {
-        if (auto res = actor.stop(event->stop, propagation.state(),
-                                  propagation.stepper(), path);
+      if (propagation.stopReason().has_value()) {
+        if (auto res =
+                actor.stop(*propagation.stopReason(), propagation.state(),
+                           propagation.stepper(), path);
             !res.ok()) {
           return fail(res.error());
         }
         break;
       }
-      surface = event->surface;
+      surface = propagation.currentSurface();
     }
 
     return Result<void>::success();

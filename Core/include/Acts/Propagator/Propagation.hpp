@@ -9,11 +9,12 @@
 #pragma once
 
 #include "Acts/Definitions/Algebra.hpp"
-#include "Acts/Propagator/PropagationEvent.hpp"
+#include "Acts/Propagator/PropagationStop.hpp"
 #include "Acts/Propagator/Propagator.hpp"
 #include "Acts/Utilities/Result.hpp"
 
 #include <concepts>
+#include <optional>
 
 namespace Acts {
 
@@ -24,15 +25,25 @@ namespace Acts {
 ///
 /// @code
 /// Propagation propagation(propagator, options);
-/// ACTS_CHECK(propagation.initialize(start, &target));
-/// while (true) {
-///   auto event = propagation.advance();
-///   if (!event.ok()) { return event.error(); }
-///   if (event->stopped()) { break; }
-///   // act on event->surface
+/// if (auto res = propagation.initialize(start, &target); !res.ok()) {
+///   return res.error();
+/// }
+/// // act on the start surface
+/// while (!done) {
+///   if (auto res = propagation.advanceToNextSurface(); !res.ok()) {
+///     return res.error();
+///   }
+///   if (propagation.stopReason().has_value()) {
+///     break;
+///   }
+///   // act on *propagation.currentSurface()
 /// }
 /// auto result = propagation.finalize();
 /// @endcode
+///
+/// The propagation holds all state, including the current surface and the
+/// reason of a stop. The caller may change it between two calls, e.g. with a
+/// filter update.
 ///
 /// The stop conditions of the @c DefaultActor stay inside the propagation,
 /// because the path limit must limit the step size: the target surface, the
@@ -86,12 +97,32 @@ class Propagation {
   }
 
   /// @brief Check the stop conditions, then perform one step
-  /// @return The reached surface or the stop condition
-  Result<PropagationEvent> step() { return m_propagator->step(m_state); }
+  ///
+  /// Does not step if a stop condition holds, see @ref stopReason.
+  ///
+  /// @return Failure if the step fails
+  Result<void> advance() { return m_propagator->advance(m_state); }
 
-  /// @brief Step until a surface is reached or a stop condition holds
-  /// @return The reached surface or the stop condition
-  Result<PropagationEvent> advance() { return m_propagator->advance(m_state); }
+  /// @brief Advance until a surface is reached or a stop condition holds
+  ///
+  /// Afterwards either @ref stopReason is set or @ref currentSurface is the
+  /// reached surface.
+  ///
+  /// @return Failure if a step fails
+  Result<void> advanceToNextSurface() {
+    return m_propagator->advanceToNextSurface(m_state);
+  }
+
+  /// @brief Why the propagation stopped
+  ///
+  /// A stop is found by the call after the step that caused it, so the caller
+  /// acts on every reached surface first, including the target surface.
+  ///
+  /// @return The stop condition the last call found, or nothing if the
+  ///         propagation can go on, e.g. because the caller ended the loop
+  std::optional<PropagationStop> stopReason() const {
+    return m_state.actor.stopReason;
+  }
 
   /// @brief Build the result at the end of the propagation
   ///
@@ -123,14 +154,13 @@ class Propagation {
       return res.error();
     }
     while (true) {
-      Result<PropagationEvent> event = step();
-      if (!event.ok()) {
-        return event.error();
+      if (Result<void> res = advance(); !res.ok()) {
+        return res.error();
       }
       if (Result<void> res = afterStep(*this); !res.ok()) {
         return res.error();
       }
-      if (event->stopped()) {
+      if (stopReason().has_value()) {
         break;
       }
     }
@@ -151,6 +181,9 @@ class Propagation {
   /// @return The propagation state
   const State& state() const { return m_state; }
 
+  /// The start surface after @ref initialize. After a stop it is still the
+  /// surface of the last step, if any, e.g. the target surface.
+  ///
   /// @return The surface the navigator is on, or nullptr
   const Surface* currentSurface() const {
     return navigator().currentSurface(m_state.navigation);

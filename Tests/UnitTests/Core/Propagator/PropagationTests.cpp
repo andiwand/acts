@@ -141,18 +141,17 @@ Outcome runStepLoop(const TestPropagator& propagator,
     return outcome;
   }
   while (true) {
-    auto event = propagation.step();
-    if (!event.ok()) {
-      outcome.result = event.error();
+    if (auto res = propagation.advance(); !res.ok()) {
+      outcome.result = res.error();
       return outcome;
     }
-    if (event->stopped()) {
+    if (propagation.stopReason().has_value()) {
       break;
     }
-    BOOST_CHECK_EQUAL(event->surface, propagation.currentSurface());
-    outcome.records.push_back(
-        {event->surface, propagation.position(), propagation.direction(),
-         propagation.state().pathLength, propagation.state().steps});
+    outcome.records.push_back({propagation.currentSurface(),
+                               propagation.position(), propagation.direction(),
+                               propagation.state().pathLength,
+                               propagation.state().steps});
   }
   outcome.result = propagation.finalize();
   return outcome;
@@ -218,7 +217,7 @@ BOOST_DATA_TEST_CASE(PropagationStepsLikeActorLoop,
   }
 }
 
-BOOST_AUTO_TEST_CASE(PropagationAdvanceStopsOnSurfaces) {
+BOOST_AUTO_TEST_CASE(PropagationAdvancesToSurfaces) {
   const auto propagator = makePropagator();
   const auto start = makeStart(0.3, 1.2, 1_GeV, 1);
 
@@ -235,19 +234,16 @@ BOOST_AUTO_TEST_CASE(PropagationAdvanceStopsOnSurfaces) {
   Propagation propagation(propagator, TestPropagator::Options<>(gctx, mctx));
   BOOST_REQUIRE(propagation.initialize(start).ok());
   std::vector<const Surface*> surfaces;
-  PropagationStop stop = PropagationStop::none;
   while (true) {
-    auto event = propagation.advance();
-    BOOST_REQUIRE(event.ok());
-    if (event->stopped()) {
-      stop = event->stop;
+    BOOST_REQUIRE(propagation.advanceToNextSurface().ok());
+    if (propagation.stopReason().has_value()) {
       break;
     }
-    BOOST_REQUIRE(event->surface != nullptr);
-    surfaces.push_back(event->surface);
+    BOOST_REQUIRE(propagation.currentSurface() != nullptr);
+    surfaces.push_back(propagation.currentSurface());
   }
   BOOST_CHECK(surfaces == expected);
-  BOOST_CHECK_EQUAL(stop, PropagationStop::endOfWorld);
+  BOOST_CHECK(propagation.stopReason() == PropagationStop::endOfWorld);
 
   auto result = propagation.finalize();
   BOOST_REQUIRE(result.ok());
@@ -263,13 +259,35 @@ BOOST_AUTO_TEST_CASE(PropagationStopConditions) {
     options.pathLimit = pathLimit;
     Propagation propagation(propagator, options);
     BOOST_REQUIRE(propagation.initialize(start, target).ok());
+    BOOST_CHECK(!propagation.stopReason().has_value());
+    bool targetSeen = false;
     while (true) {
-      auto event = propagation.advance();
-      BOOST_REQUIRE(event.ok());
-      if (event->stopped()) {
-        return event->stop;
+      BOOST_REQUIRE(propagation.advanceToNextSurface().ok());
+      if (propagation.stopReason().has_value()) {
+        break;
       }
+      targetSeen |= propagation.currentSurface() == target;
     }
+    const PropagationStop stop = *propagation.stopReason();
+    // The caller sees the target surface before the stop, and the propagation
+    // is still on it afterwards
+    BOOST_CHECK_EQUAL(targetSeen, stop == PropagationStop::target);
+    if (stop == PropagationStop::target) {
+      BOOST_CHECK_EQUAL(propagation.currentSurface(), target);
+    }
+
+    // A stopped propagation does not step
+    const std::size_t steps = propagation.state().steps;
+    const double pathLength = propagation.state().pathLength;
+    BOOST_REQUIRE(propagation.advanceToNextSurface().ok());
+    BOOST_CHECK(propagation.stopReason() == stop);
+    BOOST_CHECK_EQUAL(propagation.state().steps, steps);
+    BOOST_CHECK_EQUAL(propagation.state().pathLength, pathLength);
+
+    // A new start clears the stop
+    BOOST_REQUIRE(propagation.initialize(start, target).ok());
+    BOOST_CHECK(!propagation.stopReason().has_value());
+    return stop;
   };
 
   const auto target =
@@ -277,6 +295,8 @@ BOOST_AUTO_TEST_CASE(PropagationStopConditions) {
   BOOST_CHECK_EQUAL(stopOf(target.get(), std::numeric_limits<double>::max()),
                     PropagationStop::target);
   BOOST_CHECK_EQUAL(stopOf(nullptr, 50_mm), PropagationStop::pathLimit);
+  BOOST_CHECK_EQUAL(stopOf(nullptr, std::numeric_limits<double>::max()),
+                    PropagationStop::endOfWorld);
 }
 
 BOOST_AUTO_TEST_CASE(PropagationCallerBreak) {
@@ -287,11 +307,13 @@ BOOST_AUTO_TEST_CASE(PropagationCallerBreak) {
   // again from there
   Propagation propagation(propagator, TestPropagator::Options<>(gctx, mctx));
   BOOST_REQUIRE(propagation.initialize(start).ok());
-  auto event = propagation.advance();
-  BOOST_REQUIRE(event.ok());
-  BOOST_REQUIRE(!event->stopped());
-  BOOST_REQUIRE(event->surface != nullptr);
-  const Surface& first = *event->surface;
+  // The start surface is the current one, also if it is no detector surface
+  BOOST_CHECK_EQUAL(propagation.currentSurface(), &start.referenceSurface());
+  BOOST_REQUIRE(propagation.advanceToNextSurface().ok());
+  BOOST_REQUIRE(propagation.currentSurface() != nullptr);
+  const Surface& first = *propagation.currentSurface();
+  // The caller ended the loop, so the propagation has no reason to stop
+  BOOST_CHECK(!propagation.stopReason().has_value());
 
   auto result = propagation.finalize();
   BOOST_REQUIRE(result.ok());
@@ -301,9 +323,9 @@ BOOST_AUTO_TEST_CASE(PropagationCallerBreak) {
   BOOST_REQUIRE(propagation.initialize(*result->endParameters).ok());
   BOOST_CHECK_EQUAL(propagation.state().steps, 0u);
   BOOST_CHECK_EQUAL(propagation.currentSurface(), &first);
-  event = propagation.advance();
-  BOOST_REQUIRE(event.ok());
-  BOOST_CHECK(event->stopped() || event->surface != &first);
+  BOOST_REQUIRE(propagation.advanceToNextSurface().ok());
+  BOOST_REQUIRE(!propagation.stopReason().has_value());
+  BOOST_CHECK_NE(propagation.currentSurface(), &first);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

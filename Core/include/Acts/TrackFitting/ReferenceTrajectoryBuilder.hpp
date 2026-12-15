@@ -585,15 +585,15 @@ class ReferenceTrajectoryBuilder {
           return res.error();
         }
       }
-      auto event = propagation.advance();
-      if (!event.ok()) {
-        ACTS_DEBUG("Propagation failed: " << event.error());
-        return event.error();
+      auto advanced = propagation.advanceToNextSurface();
+      if (!advanced.ok()) {
+        ACTS_DEBUG("Propagation failed: " << advanced.error());
+        return advanced.error();
       }
-      if (event->stopped()) {
+      if (propagation.stopReason().has_value()) {
         break;
       }
-      surface = event->surface;
+      surface = propagation.currentSurface();
     }
     if (auto res = actor.finish(propagation.state(), propagation.stepper(),
                                 propagation.navigator(), actorResult);

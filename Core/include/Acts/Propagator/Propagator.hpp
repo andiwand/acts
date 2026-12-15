@@ -13,7 +13,7 @@
 #include "Acts/Propagator/ActorList.hpp"
 #include "Acts/Propagator/DefaultActor.hpp"
 #include "Acts/Propagator/NavigatorConcept.hpp"
-#include "Acts/Propagator/PropagationEvent.hpp"
+#include "Acts/Propagator/PropagationStop.hpp"
 #include "Acts/Propagator/PropagatorOptions.hpp"
 #include "Acts/Propagator/PropagatorResult.hpp"
 #include "Acts/Propagator/PropagatorState.hpp"
@@ -268,7 +268,7 @@ class Propagator final
   ///
   /// Call after @ref initialize. Sets the path limit of the options, lowered
   /// by the loop protection. The caller may act on the start surface
-  /// afterwards and then calls @ref step or @ref advance.
+  /// afterwards and then calls @ref advance or @ref advanceToNextSurface.
   ///
   /// @tparam propagator_state_t Type of the propagator state, with the
   ///         @c DefaultActor as actor
@@ -282,26 +282,29 @@ class Propagator final
   ///
   /// The stop conditions of the @c DefaultActor are checked before the step,
   /// so they see what the caller did after the previous step. A stop is
-  /// therefore reported by the call after the step that reached it, e.g. the
-  /// target surface is first returned as the reached surface and then as the
-  /// stop condition.
+  /// therefore found by the call after the step that reached it, e.g. the
+  /// target surface is first the current surface of the navigator and the next
+  /// call finds the stop. A call that finds a stop sets the @c stopReason of
+  /// the actor state and does not step.
   ///
   /// @tparam propagator_state_t Type of the propagator state, with the
   ///         @c DefaultActor as actor
   /// @param [in,out] state The propagator state
-  /// @return The reached surface or the stop condition
+  /// @return Failure if the step fails
   template <typename propagator_state_t>
-  Result<PropagationEvent> step(propagator_state_t& state) const
+  Result<void> advance(propagator_state_t& state) const
     requires DefaultActorState<propagator_state_t>;
 
-  /// @brief Step until a surface is reached or a stop condition holds
+  /// @brief Advance until a surface is reached or a stop condition holds
+  ///
+  /// Without a stop, the navigator is on the reached surface afterwards.
   ///
   /// @tparam propagator_state_t Type of the propagator state, with the
   ///         @c DefaultActor as actor
   /// @param [in,out] state The propagator state
-  /// @return The reached surface or the stop condition
+  /// @return Failure if a step fails
   template <typename propagator_state_t>
-  Result<PropagationEvent> advance(propagator_state_t& state) const
+  Result<void> advanceToNextSurface(propagator_state_t& state) const
     requires DefaultActorState<propagator_state_t>;
 
   /// @brief Builds the propagator result object
@@ -334,7 +337,7 @@ class Propagator final
   template <typename propagator_state_t>
   Result<void> updateNavigationState(propagator_state_t& state) const;
 
-  // The step helpers have two callers, the actor loop and step(); without
+  // The step helpers have two callers, the actor loop and advance(); without
   // forced inlining they stay calls, which costs Fatras 1.7% of instructions
 
   /// Ask the navigator for targets until the stepper can reach one.

@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "Acts/Propagator/PropagationEvent.hpp"
+#include "Acts/Propagator/PropagationStop.hpp"
 #include "Acts/Propagator/PropagatorState.hpp"
 #include "Acts/Propagator/detail/AbortConditions.hpp"
 #include "Acts/Propagator/detail/LoopProtection.hpp"
@@ -16,6 +16,7 @@
 #include "Acts/Utilities/Result.hpp"
 
 #include <limits>
+#include <optional>
 
 namespace Acts {
 
@@ -36,6 +37,10 @@ struct DefaultActor {
   struct State {
     /// Signed path limit, set at the start of the propagation
     double pathLimit = std::numeric_limits<double>::max();
+
+    /// Why the propagation stopped, if it did. Only set if the caller drives
+    /// the propagation, see @c Propagation.
+    std::optional<PropagationStop> stopReason;
   };
 
   /// Set the path limit at the start of the propagation
@@ -71,14 +76,14 @@ struct DefaultActor {
   /// @param [in] navigator Navigator used for the propagation
   /// @param [in] actorState The state of this actor
   /// @param [in] logger A logger instance
-  /// @return The stop condition, or @c PropagationStop::none
+  /// @return The stop condition that holds, if any
   template <typename propagator_state_t, typename stepper_t,
             typename navigator_t>
-  PropagationStop stopCondition(propagator_state_t& state,
-                                const stepper_t& stepper,
-                                const navigator_t& navigator,
-                                const State& actorState,
-                                const Logger& logger) const {
+  std::optional<PropagationStop> stopCondition(propagator_state_t& state,
+                                               const stepper_t& stepper,
+                                               const navigator_t& navigator,
+                                               const State& actorState,
+                                               const Logger& logger) const {
     if (state.options.stopAtEndOfWorld &&
         detail::endOfWorldReached(state, navigator)) {
       return PropagationStop::endOfWorld;
@@ -95,7 +100,7 @@ struct DefaultActor {
                                  logger)) {
       return PropagationStop::pathLimit;
     }
-    return PropagationStop::none;
+    return std::nullopt;
   }
 
   /// Check the abort conditions
@@ -112,8 +117,8 @@ struct DefaultActor {
   bool checkAbort(propagator_state_t& state, const stepper_t& stepper,
                   const navigator_t& navigator, const State& actorState,
                   const Logger& logger) const {
-    return stopCondition(state, stepper, navigator, actorState, logger) !=
-           PropagationStop::none;
+    return stopCondition(state, stepper, navigator, actorState, logger)
+        .has_value();
   }
 };
 

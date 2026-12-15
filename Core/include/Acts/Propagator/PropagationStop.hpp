@@ -13,11 +13,8 @@
 
 namespace Acts {
 
-class Surface;
-
 /// The condition that stopped a propagation
 enum class PropagationStop : std::uint8_t {
-  none,              ///< The propagation goes on
   endOfWorld,        ///< The navigator left the world
   volumeConstraint,  ///< The propagation left the allowed volumes
   target,            ///< The target surface is reached
@@ -29,19 +26,5 @@ enum class PropagationStop : std::uint8_t {
 /// @param stop The stop condition
 /// @return The output stream
 std::ostream& operator<<(std::ostream& os, PropagationStop stop);
-
-/// @brief What a call to step or advance of a propagation found
-///
-/// A stopped propagation did not step in this call. The surface is the one the
-/// navigator reached with the step of this call, otherwise nullptr.
-struct PropagationEvent {
-  /// The surface reached by the step, or nullptr
-  const Surface* surface = nullptr;
-  /// The stop condition that holds, if any
-  PropagationStop stop = PropagationStop::none;
-
-  /// @return True if the propagation is stopped
-  bool stopped() const { return stop != PropagationStop::none; }
-};
 
 }  // namespace Acts

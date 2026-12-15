@@ -208,11 +208,11 @@ struct GaussianSumFitter {
       if (actor.allMeasurementsFound(result)) {
         return Result<void>::success();
       }
-      auto event = propagation.advance();
-      if (!event.ok()) {
-        return event.error();
+      auto advanced = propagation.advanceToNextSurface();
+      if (!advanced.ok()) {
+        return advanced.error();
       }
-      if (event->stopped()) {
+      if (propagation.stopReason().has_value()) {
         return Result<void>::success();
       }
       onSurface = true;
