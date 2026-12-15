@@ -142,6 +142,10 @@ class ReferenceTrajectoryBuilder {
   /// The logger instance for the actor
   std::unique_ptr<const Logger> m_actorLogger;
 
+  /// The propagation that the caller of the actor drives
+  using Propagation = Acts::Propagation<typename propagator_t::Stepper,
+                                        typename propagator_t::Navigator>;
+
   /// Logger helper
   const Logger& logger() const { return *m_logger; }
 
@@ -174,19 +178,14 @@ class ReferenceTrajectoryBuilder {
     /// Binds the parameters to the target surface if the propagation ended
     /// there.
     ///
-    /// @tparam propagator_state_t is the type of Propagator state
-    /// @tparam stepper_t Type of the stepper
-    /// @tparam navigator_t Type of the navigator
-    ///
-    /// @param state is the mutable propagator state object
-    /// @param stepper The stepper in use
-    /// @param navigator The navigator in use
+    /// @param propagation The propagation, on its last surface
     /// @param result is the mutable result state object
     /// @return Failure of the transport to the target surface
-    template <typename propagator_state_t, typename stepper_t,
-              typename navigator_t>
-    Result<void> finish(propagator_state_t& state, const stepper_t& stepper,
-                        const navigator_t& navigator, State& result) const {
+    Result<void> finish(Propagation& propagation, State& result) const {
+      auto& state = propagation.state();
+      const auto& stepper = propagation.stepper();
+      const auto& navigator = propagation.navigator();
+
       if (detail::surfaceReached(state, navigator, targetSurface, logger())) {
         ACTS_VERBOSE("Setting parameters at target surface");
 
@@ -211,13 +210,18 @@ class ReferenceTrajectoryBuilder {
       return Result<void>::success();
     }
 
-    template <typename propagator_state_t, typename stepper_t,
-              typename navigator_t>
-    Result<void> handleSurface(const Surface& surface,
-                               propagator_state_t& state,
-                               const stepper_t& stepper,
-                               const navigator_t& navigator,
+    /// @brief Record the reference state on a surface
+    ///
+    /// @param surface The surface
+    /// @param propagation The propagation, which is on the surface
+    /// @param result is the mutable result state object
+    /// @return Failure of the transport or the material handling
+    Result<void> handleSurface(const Surface& surface, Propagation& propagation,
                                State& result) const {
+      auto& state = propagation.state();
+      const auto& stepper = propagation.stepper();
+      const auto& navigator = propagation.navigator();
+
       auto transportRes = stepper.transportToBound(state.stepping, surface,
                                                    freeToBoundCorrection);
       if (!transportRes.ok()) {
@@ -571,33 +575,32 @@ class ReferenceTrajectoryBuilder {
 
     // Record the reference states on the start surface and on every surface
     // after it until the propagation stops
-    const Surface* surface = propagation.currentSurface();
-    while (true) {
-      if (surface != nullptr) {
-        ACTS_VERBOSE("Handle Surface " << surface->geometryId() << " "
-                                       << propagatorOptions.direction);
-        auto res = actor.handleSurface(*surface, propagation.state(),
-                                       propagation.stepper(),
-                                       propagation.navigator(), actorResult);
-        if (!res.ok()) {
-          ACTS_DEBUG("Error in " << propagatorOptions.direction
-                                 << " filter: " << res.error());
-          return res.error();
-        }
+    auto handleSurface = [&](const Surface& surface) -> Result<void> {
+      ACTS_VERBOSE("Handle Surface " << surface.geometryId() << " "
+                                     << propagatorOptions.direction);
+      auto res = actor.handleSurface(surface, propagation, actorResult);
+      if (!res.ok()) {
+        ACTS_DEBUG("Error in " << propagatorOptions.direction
+                               << " filter: " << res.error());
       }
-      auto advanced = propagation.advanceToNextSurface();
-      if (!advanced.ok()) {
-        ACTS_DEBUG("Propagation failed: " << advanced.error());
-        return advanced.error();
+      return res;
+    };
+    if (auto res = handleSurface(sParameters.referenceSurface()); !res.ok()) {
+      return res.error();
+    }
+    while (true) {
+      if (auto res = propagation.advanceToNextSurface(); !res.ok()) {
+        ACTS_DEBUG("Propagation failed: " << res.error());
+        return res.error();
       }
       if (propagation.stopReason().has_value()) {
         break;
       }
-      surface = propagation.currentSurface();
+      if (auto res = handleSurface(*propagation.currentSurface()); !res.ok()) {
+        return res.error();
+      }
     }
-    if (auto res = actor.finish(propagation.state(), propagation.stepper(),
-                                propagation.navigator(), actorResult);
-        !res.ok()) {
+    if (auto res = actor.finish(propagation, actorResult); !res.ok()) {
       return res.error();
     }
 
